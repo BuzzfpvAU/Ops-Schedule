@@ -6,6 +6,8 @@ import {
 } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import InspectionForm from './InspectionForm.jsx';
+import { CheckedOutSection } from './CheckedOut.jsx';
+import useOpenCheckouts from '../lib/useOpenCheckouts.js';
 import { templateFor } from '../lib/inspection.js';
 import {
   UN_CODES, UN_CODE_HELP, parseUnCodes, formatUnCodes, isKnownUnCode,
@@ -102,6 +104,8 @@ export default function EquipmentDetailsDrawer({ item, isAdmin, myState, onClose
   const [templates, setTemplates] = useState(null);
   const [reports, setReports] = useState([]);
   const [inspecting, setInspecting] = useState(false);
+  const outMap = useOpenCheckouts(item.id, !item.isNew);
+  const checkout = item.isNew ? null : outMap.get(item.id);
 
   const loadReports = useCallback(() => {
     if (item.isNew) return;
@@ -228,6 +232,8 @@ export default function EquipmentDetailsDrawer({ item, isAdmin, myState, onClose
         </>
       }
     >
+      <CheckedOutSection co={checkout} />
+
       {!item.isNew && (
         <InspectionHistory
           reports={reports}

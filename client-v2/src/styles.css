@@ -2414,3 +2414,9 @@ body.is-dragging-bar, body.is-dragging-bar * { cursor: grabbing !important; user
 body.is-qr .login-card { max-width: 420px; padding: 24px 20px; }
 body.is-qr .login-card input { font-size: 16px; padding: 12px; }
 body.is-qr .login-card .btn-primary { padding: 13px; font-size: 16px; }
+
+/* Who has an item out (equipment details) */
+.co-panel { border-left: 3px solid var(--warn, #f59e0b); padding: 4px 0 4px 10px; }
+.co-panel.is-overdue { border-left-color: var(--danger, #ef4444); }
+.co-late { color: var(--danger, #ef4444); font-weight: 600; }
+.co-hint { font-size: 12px; opacity: .65; margin-top: 6px; }

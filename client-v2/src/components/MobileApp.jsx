@@ -3,6 +3,8 @@ import { useAuth } from '../auth.jsx';
 import Login from './Login.jsx';
 import NotificationBell from './NotificationBell.jsx';
 import EquipmentDetailsDrawer from './EquipmentDetailsDrawer.jsx';
+import { OutTag } from './CheckedOut.jsx';
+import useOpenCheckouts from '../lib/useOpenCheckouts.js';
 import VocDrawer, { VocList, canRecordVocs } from './VocDrawer.jsx';
 import { Drawer, Section, KV, DgIcon, Toasts } from './ui.jsx';
 import {
@@ -321,6 +323,7 @@ function JobSheet({ jobId, user, equipment, onClose, onOpenItem }) {
 // ── Equipment ──
 
 function KitTab({ user, equipment, schedule, locations, today, onOpenItem }) {
+  const outMap = useOpenCheckouts(equipment);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
   const [onMine, setOnMine] = useState(false);
@@ -370,6 +373,7 @@ function KitTab({ user, equipment, schedule, locations, today, onOpenItem }) {
               <div className="m-card-name">
                 {e.name} <DgIcon item={e} />
                 {e.serviceable === 0 && <span className="tag tag-danger">U/S</span>}
+                <OutTag co={outMap.get(e.id)} />
               </div>
               <div className="m-sub">{[e.equipment_category, e.serial_number, e.location].filter(Boolean).join(' · ')}</div>
               <div className="m-sub">

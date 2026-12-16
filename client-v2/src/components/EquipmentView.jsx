@@ -17,6 +17,8 @@ import {
 } from '../lib/equipmentPlan.js';
 import MovesStrip from './MovesStrip.jsx';
 import EquipmentDetailsDrawer from './EquipmentDetailsDrawer.jsx';
+import { OutTag } from './CheckedOut.jsx';
+import useOpenCheckouts from '../lib/useOpenCheckouts.js';
 
 const PLAN_KEY = 'eq.plan';
 function loadPlan() {
@@ -55,6 +57,7 @@ export default function EquipmentView({
   isAdmin, activeFilter, onActiveFilter, showToast, onChanged, jobs = [], onEnsureRange,
 }) {
   const [collapsed, setCollapsed] = useState({});
+  const outMap = useOpenCheckouts(equipment);
   const [byHomeBase, setByHomeBase] = useState(true);
   const [onlyBooked, setOnlyBooked] = useState(false);
   const [search, setSearch] = useState('');
@@ -357,6 +360,7 @@ export default function EquipmentView({
             <span className="rl-name">{item.name}</span>
             <DgIcon item={item} />
             {inactive && <span className="tag tag-mute">inactive</span>}
+            <OutTag co={outMap.get(item.id)} />
             {row.clash && <span className="tag tag-danger" title="Booked to more than one job on the same day">Clash</span>}
             {item.serviceable === 0 && <span className="tag tag-warn" title="Marked unserviceable">U/S</span>}
           </span>

@@ -73,3 +73,18 @@ export const sideOf = (co, side) => ({
   lat: co?.[`${side}_lat`], lng: co?.[`${side}_lng`], accuracy: co?.[`${side}_accuracy`],
   place: co?.[`${side}_place`], note: co?.[`${side}_location_note`],
 });
+
+/**
+ * Open check-outs keyed by equipment id. A box check-out covers every item
+ * packed in it, so each of its items maps to that check-out.
+ */
+export function outByItem(open) {
+  const map = new Map();
+  for (const co of open || []) {
+    for (const i of co.items || []) if (!map.has(i.equipment_id)) map.set(i.equipment_id, co);
+  }
+  return map;
+}
+
+/** Who holds it, as a list tag reads: "Out · Grant R" (overdue says so). */
+export const outTag = (co) => `${co.overdue ? 'Overdue' : 'Out'} · ${co.member_name || 'unknown'}`;
