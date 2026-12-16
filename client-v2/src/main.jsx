@@ -5,12 +5,16 @@ import App from './App.jsx';
 import MobileApp from './components/MobileApp.jsx';
 import useLayout from './lib/layout.js';
 import PackingList from './components/PackingList.jsx';
+import ScanPage from './components/ScanPage.jsx';
 import './styles.css';
 
 // A report opened in its own tab (?packing=<jobId>) renders on its own,
 // without the app shell, so it prints as a clean A4 page.
-const packingJob = new URLSearchParams(window.location.search).get('packing');
+const params = new URLSearchParams(window.location.search);
+const packingJob = params.get('packing');
 if (packingJob) document.body.classList.add('is-report');
+// A box's QR label opens ?scan=<kitId>: the check-out page on its own.
+const scanKit = params.get('scan');
 
 // Phones get the field layout, everything else the planning layout; each
 // can switch to the other (see lib/layout.js).
@@ -30,7 +34,9 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <AuthProvider>
-      {packingJob ? <PackingList jobId={packingJob} /> : <Root />}
+      {packingJob ? <PackingList jobId={packingJob} />
+        : scanKit ? <ScanPage kitId={scanKit} />
+        : <Root />}
     </AuthProvider>
   </React.StrictMode>
 );

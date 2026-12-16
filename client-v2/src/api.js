@@ -236,3 +236,17 @@ export const putJobCerts = (jobId, cert_type_ids) =>
 
 export const archiveJobsBulk = (ids) =>
   api('/jobs/archive-bulk', { method: 'POST', body: JSON.stringify({ ids }) });
+
+// ── Box check-out (QR labels on kits) ──
+export const getCheckoutJobs = () => api('/checkouts/jobs');
+export const getCheckoutKits = () => api('/checkouts/kits');
+export const getScanKit = (kitId) => api(`/checkouts/kits/${encodeURIComponent(kitId)}`);
+export const checkOutKit = (data) => api('/checkouts', { method: 'POST', body: JSON.stringify(data) });
+export const returnKit = (checkoutId, note) =>
+  api(`/checkouts/${checkoutId}/return`, { method: 'POST', body: JSON.stringify({ note }) });
+export const kitLabelsUrl = (kitIds) =>
+  `${API}/checkouts/labels.pdf${kitIds?.length ? `?${kitIds.map((id) => `kit=${encodeURIComponent(id)}`).join('&')}` : ''}`;
+export const getKitScanUrl = (kitId) => api(`/checkouts/kits/${encodeURIComponent(kitId)}/scan-url`);
+export const createKit = (data) => api('/equipment/kits', { method: 'POST', body: JSON.stringify(data) });
+export const updateKit = (id, data) => api(`/equipment/kits/${id}`, { method: 'PUT', body: JSON.stringify(data) });
+export const deleteKit = (id) => api(`/equipment/kits/${id}`, { method: 'DELETE' });

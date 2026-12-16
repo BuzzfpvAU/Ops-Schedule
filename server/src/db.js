@@ -427,6 +427,43 @@ export function initDb() {
     );
   `);
 
+  // Box check-out: a kit is a physical box with a QR label. Scanning it
+  // records who took it and for which job; it stays open until returned.
+  // job_id is empty when the job typed in is not one in the schedule — the
+  // check-out is still logged, it just books nothing on the timeline.
+  // kit_checkout_items snapshots what was in the box at the time, and
+  // whether the check-out created the job assignment (only those bookings
+  // are trimmed again on return; a planner's own booking is left alone).
+  // No foreign key to the kit: deleting a box keeps its history.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS kit_checkouts (
+      id TEXT PRIMARY KEY,
+      kit_id TEXT NOT NULL,
+      kit_name TEXT NOT NULL DEFAULT '',
+      job_id TEXT DEFAULT '',
+      job_ref TEXT NOT NULL DEFAULT '',
+      member_id TEXT DEFAULT '',
+      member_name TEXT NOT NULL DEFAULT '',
+      notes TEXT DEFAULT '',
+      out_at TEXT DEFAULT (datetime('now', '+10 hours')),
+      out_by_id TEXT DEFAULT '',
+      out_by_name TEXT DEFAULT '',
+      returned_at TEXT DEFAULT '',
+      returned_by_id TEXT DEFAULT '',
+      returned_by_name TEXT DEFAULT '',
+      return_note TEXT DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_kit_checkouts_kit ON kit_checkouts(kit_id, returned_at);
+    CREATE TABLE IF NOT EXISTS kit_checkout_items (
+      checkout_id TEXT NOT NULL,
+      equipment_id TEXT NOT NULL,
+      equipment_name TEXT NOT NULL DEFAULT '',
+      created_assignment INTEGER DEFAULT 0,
+      PRIMARY KEY (checkout_id, equipment_id),
+      FOREIGN KEY (checkout_id) REFERENCES kit_checkouts(id) ON DELETE CASCADE
+    );
+  `);
+
   // Per-day notes on a job, against one person or equipment item.
   //
   // Deliberately separate from schedule_entries.notes: this is an append-only
