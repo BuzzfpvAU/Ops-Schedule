@@ -9,19 +9,32 @@ import { useCallback, useEffect, useState } from 'react';
 // touch screen), but not a tablet or a narrowed desktop window.
 export const PHONE_QUERY = '(max-width: 760px), (pointer: coarse) and (max-height: 500px)';
 const KEY = 'v2.layout';
+// Set for the rest of a browser tab opened from a QR label: someone who
+// scanned gear is on their phone, whatever layout this device remembers.
+const QR_KEY = 'v2.layout.qr';
 
 export function pickLayout(choice, isPhone) {
   if (choice === 'mobile' || choice === 'full') return choice;
   return isPhone ? 'mobile' : 'full';
 }
 
+/** A QR visit's phone layout wins over the device's remembered choice. */
+export function resolveChoice(saved, qr) {
+  if (qr === 'mobile') return 'mobile';
+  return saved === 'mobile' || saved === 'full' ? saved : 'auto';
+}
+
 function readChoice() {
-  try {
-    const v = localStorage.getItem(KEY);
-    return v === 'mobile' || v === 'full' ? v : 'auto';
-  } catch {
-    return 'auto';
-  }
+  let saved = null;
+  let qr = null;
+  try { saved = localStorage.getItem(KEY); } catch { /* private mode */ }
+  try { qr = sessionStorage.getItem(QR_KEY); } catch { /* private mode */ }
+  return resolveChoice(saved, qr);
+}
+
+/** Call when the page was opened from a QR label (?scan= / ?item=). */
+export function markQrVisit() {
+  try { sessionStorage.setItem(QR_KEY, 'mobile'); } catch { /* private mode */ }
 }
 
 export default function useLayout() {
@@ -40,6 +53,8 @@ export default function useLayout() {
   // so detection carries on working if the screen changes.
   const setChoice = useCallback((next) => {
     const value = next === pickLayout('auto', isPhone) ? 'auto' : next;
+    // Choosing a layout by hand ends the QR visit's override.
+    try { sessionStorage.removeItem(QR_KEY); } catch { /* private mode */ }
     try {
       if (value === 'auto') localStorage.removeItem(KEY);
       else localStorage.setItem(KEY, value);

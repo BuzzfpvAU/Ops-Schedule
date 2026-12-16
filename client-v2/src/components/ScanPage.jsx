@@ -65,7 +65,7 @@ export default function ScanPage({ kitId, itemId }) {
           </>
         )}
       </div>
-      <a className="scan-footer" href={import.meta.env.BASE_URL}>Open Ops Schedule</a>
+      <a className="scan-footer" href={`${import.meta.env.BASE_URL}?layout=mobile`}>Open Ops Schedule</a>
     </div>
   );
 }
