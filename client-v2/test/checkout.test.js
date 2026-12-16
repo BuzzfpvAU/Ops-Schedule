@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { searchJobs, exactJob, jobRef, fmtWhen } from '../src/lib/checkout.js';
+import { searchJobs, exactJob, jobRef, fmtWhen, outByItem, outTag } from '../src/lib/checkout.js';
 
 const jobs = [
   { id: 'a', code: 'T1', job_number: 'J1234', name: 'Woodside tank', client: 'Woodside' },
@@ -51,4 +51,17 @@ test('a position reads as its place, else coordinates, with accuracy', () => {
   assert.equal(whereText({ lat: -20.73114, lng: 116.84567 }), '-20.7311, 116.8457');
   assert.equal(whereText({ lat: null, lng: null, note: 'permission denied' }), 'No location (permission denied)');
   assert.equal(whereText(sideOf({ return_lat: 1, return_lng: 2, return_place: 'Perth' }, 'return')), 'Perth');
+});
+
+test('outByItem maps every item in a check-out to it, and outTag names the holder', () => {
+  const box = { id: 'c1', member_name: 'Grant R', overdue: false, items: [{ equipment_id: 'e1' }, { equipment_id: 'e2' }] };
+  const one = { id: 'c2', member_name: 'Sam', overdue: true, items: [{ equipment_id: 'e3' }] };
+  const m = outByItem([box, one]);
+  assert.equal(m.get('e1'), box);
+  assert.equal(m.get('e2'), box);
+  assert.equal(m.get('e3'), one);
+  assert.equal(m.get('e4'), undefined);
+  assert.equal(outTag(box), 'Out · Grant R');
+  assert.equal(outTag(one), 'Overdue · Sam');
+  assert.equal(outByItem(null).size, 0);
 });
