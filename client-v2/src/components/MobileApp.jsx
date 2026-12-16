@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth.jsx';
 import Login from './Login.jsx';
+import NotificationBell from './NotificationBell.jsx';
 import EquipmentDetailsDrawer from './EquipmentDetailsDrawer.jsx';
 import VocDrawer, { VocList, canRecordVocs } from './VocDrawer.jsx';
 import { Drawer, Section, KV, DgIcon, Toasts } from './ui.jsx';
@@ -94,6 +95,7 @@ export default function MobileApp({ layout }) {
         <span className="m-brand">Ops Schedule</span>
         {busy && <span className="rl-sub">Loading…</span>}
         <div className="appbar-spacer" />
+        {!user.isViewer && <NotificationBell memberId={user.memberId} />}
         <button className="icon-btn" onClick={load} aria-label="Refresh" title="Refresh">↻</button>
       </header>
 

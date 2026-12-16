@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
+import { maybeSweepOverdue } from '../services/checkoutOverdue.js';
 
 const router = Router();
 
@@ -8,6 +9,7 @@ router.get('/member/:memberId', (req, res) => {
   if (!req.user.isAdmin && req.params.memberId !== req.user.memberId) {
     return res.status(403).json({ error: 'Access denied' });
   }
+  maybeSweepOverdue(req.db); // the bell polls this: overdue gear alerts ride on it
   const notifications = req.db.prepare(`
     SELECT * FROM notifications
     WHERE team_member_id = ?
@@ -22,6 +24,7 @@ router.get('/member/:memberId/unread', (req, res) => {
   if (!req.user.isAdmin && req.params.memberId !== req.user.memberId) {
     return res.status(403).json({ error: 'Access denied' });
   }
+  maybeSweepOverdue(req.db);
   const result = req.db.prepare(
     'SELECT COUNT(*) as count FROM notifications WHERE team_member_id = ? AND read = 0'
   ).get(req.params.memberId);

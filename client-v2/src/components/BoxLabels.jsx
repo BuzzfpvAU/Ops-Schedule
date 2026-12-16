@@ -1,9 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Section } from './ui.jsx';
 import {
-  getCheckoutKits, getEquipment, createKit, updateKit, deleteKit, kitLabelsUrl,
+  getCheckoutKits, getEquipment, createKit, updateKit, deleteKit, kitLabelsUrl, getOpenCheckouts,
 } from '../api.js';
-import { fmtWhen } from '../lib/checkout.js';
+import { fmtWhen, mapsUrl, whereText, sideOf } from '../lib/checkout.js';
+import { fmtShort } from '../lib/dates.js';
+
+function OutWhere({ co }) {
+  const w = sideOf(co, 'out');
+  const text = whereText(w);
+  return Number.isFinite(w.lat)
+    ? <>From <a href={mapsUrl(w.lat, w.lng)} target="_blank" rel="noreferrer">{text}</a></>
+    : <span>{text}</span>;
+}
 
 // ── Settings: equipment boxes and their QR labels ─────────────────────────
 //
@@ -80,12 +89,15 @@ function BoxEditor({ kit, equipment, onSave, onCancel, onDelete, busy }) {
 
 export default function BoxLabels({ showToast }) {
   const [kits, setKits] = useState(null);
+  const [open, setOpen] = useState([]);
   const [equipment, setEquipment] = useState([]);
   const [editing, setEditing] = useState(null); // kit id, 'new', or null
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const load = () => getCheckoutKits().then((k) => { setKits(k); setError(''); }).catch((e) => setError(e.message));
+  const load = () => Promise.all([getCheckoutKits(), getOpenCheckouts()])
+    .then(([k, o]) => { setKits(k); setOpen(o); setError(''); })
+    .catch((e) => setError(e.message));
 
   useEffect(() => {
     load();
@@ -122,10 +134,11 @@ export default function BoxLabels({ showToast }) {
   };
 
   const out = kits?.filter((k) => k.open).length || 0;
+  const late = open.filter((c) => c.overdue).length;
 
   return (
     <div className="box-labels">
-      <h2 className="settings-title">Equipment boxes — QR check-out</h2>
+      <h2 className="settings-title">Equipment check-out — QR labels</h2>
       <p className="settings-lead">
         Give each box a QR label. Scanning it with a phone camera opens the box&rsquo;s
         page: crew pick who is taking it and type or pick the job number, and the
@@ -145,6 +158,32 @@ export default function BoxLabels({ showToast }) {
         </span>
       </div>
 
+      <Section title={`Out now · ${open.length}${late ? ` · ${late} overdue` : ''}`}>
+        {!open.length && <div className="rl-sub">Nothing is checked out.</div>}
+        <div className="box-list">
+          {open.map((c) => (
+            <div key={c.id} className={`box-row${c.overdue ? ' is-late' : ''}`}>
+              <div className="box-row-main">
+                <div>
+                  <span className={`tag ${c.overdue ? 'tag-danger' : 'tag-warn'}`}>{c.overdue ? 'Overdue' : 'Out'}</span>{' '}
+                  <span className="entry-name">{c.kit_name}</span>
+                  <span className="rl-sub"> · {c.kind === 'box' ? `box, ${c.items.length} item${c.items.length === 1 ? '' : 's'}` : 'item'}</span>
+                </div>
+                <div className="rl-sub">
+                  {c.member_name} · {c.job_ref}{c.job ? ` (${c.job.name})` : ''} · since {fmtWhen(c.out_at)}
+                  {c.due_date && <> · back by <strong className={c.overdue ? 'scan-late' : ''}>{fmtShort(c.due_date)}</strong></>}
+                </div>
+                <div className="rl-sub"><OutWhere co={c} /></div>
+              </div>
+              <div className="box-row-actions">
+                <a className="btn" href={`${import.meta.env.BASE_URL}?${c.kind === 'box' ? `scan=${encodeURIComponent(c.kit_id)}` : `item=${encodeURIComponent(c.item_id)}`}`}
+                   target="_blank" rel="noreferrer">Open</a>
+              </div>
+            </div>
+          ))}
+        </div>
+      </Section>
+
       {editing === 'new' && (
         <BoxEditor equipment={equipment} busy={busy} onCancel={() => setEditing(null)}
           onSave={(d) => save(null, d)} />
@@ -162,8 +201,10 @@ export default function BoxLabels({ showToast }) {
                 </div>
                 {k.open ? (
                   <div className="rl-sub">
-                    <span className="tag tag-warn">Out</span>{' '}
+                    <span className={`tag ${k.open.overdue ? 'tag-danger' : 'tag-warn'}`}>{k.open.overdue ? 'Overdue' : 'Out'}</span>{' '}
                     {k.open.member_name} · {k.open.job_ref} · since {fmtWhen(k.open.out_at)}
+                    {k.open.due_date && <> · back by {fmtShort(k.open.due_date)}</>}
+                    <div><OutWhere co={k.open} /></div>
                   </div>
                 ) : (
                   <div className="rl-sub"><span className="tag tag-ok">In</span></div>

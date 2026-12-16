@@ -98,7 +98,9 @@ export function resolveLocation(item, { ping, staleDays = 3, booked, jobsById, w
   const none = { lat: null, lng: null, approx: false, jobId: null };
   if (ping?.seen_at && Number.isFinite(ping.lat) && nowMs - Date.parse(ping.seen_at) <= staleDays * 86400000) {
     const place = ping.place || `${ping.lat.toFixed(2)}, ${ping.lng.toFixed(2)}`;
-    return { ...none, source: 'tag', label: `📍 ${place} · ${agoText(ping.seen_at, nowMs)} (tag)`, lat: ping.lat, lng: ping.lng };
+    // A QR check-out / return also records where the phone was.
+    const how = ping.source === 'scan' ? 'scanned' : 'tag';
+    return { ...none, source: 'tag', label: `📍 ${place} · ${agoText(ping.seen_at, nowMs)} (${how})`, lat: ping.lat, lng: ping.lng };
   }
   const on = booked?.get(windowStart);
   if (on) {

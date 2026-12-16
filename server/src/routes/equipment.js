@@ -113,7 +113,7 @@ router.get('/locations', requireAuth, (req, res) => {
     SELECT tm.id, tm.name, tm.role, tm.color, tm.location, tm.equipment_category,
            tm.serial_number,
            tm.airtag_name, tm.serviceable,
-           el.lat, el.lng, el.accuracy, el.battery, el.source, el.seen_at
+           el.lat, el.lng, el.accuracy, el.battery, el.source, el.seen_at, el.place
     FROM team_members tm
     LEFT JOIN equipment_locations el ON el.id = (
       SELECT id FROM equipment_locations

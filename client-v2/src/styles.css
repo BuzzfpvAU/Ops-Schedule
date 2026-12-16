@@ -2363,3 +2363,45 @@ body.is-dragging-bar, body.is-dragging-bar * { cursor: grabbing !important; user
 .engrave-preview .rl-sub { color: #5b6b7b; text-align: center; }
 .engrave-material { display: grid; gap: 6px; }
 .engrave-go { padding: 10px; }
+.scan-pill.is-late { background: rgba(239, 68, 68, 0.16); color: var(--danger); }
+.scan-late { color: var(--danger); }
+.scan-geo { font-size: 13px; margin-top: 14px; color: var(--text-dim); line-height: 1.45; }
+.scan-geo.is-ok { color: var(--ok); }
+.scan-geo.is-warn { color: var(--warn); }
+.scan-out a, .scan-history a { color: var(--accent); }
+.scan-change { margin-left: 8px; font-size: 13px; }
+.scan-due-edit { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.scan-due-edit input { flex: 1; min-width: 150px; width: auto; padding: 8px; font-size: 16px; }
+.scan-due-edit .btn { padding: 8px 12px; }
+.scan-form input[type='date'] { min-height: 46px; }
+.box-row-main a { color: var(--accent); }
+.box-row.is-late { border-color: rgba(239, 68, 68, 0.45); }
+
+/* ── Notification bell (V2 header) ─────────────────────────────────────── */
+
+.bell { position: relative; }
+.bell .icon-btn { position: relative; }
+.bell-count {
+  position: absolute; top: -4px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 8px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 700;
+  display: grid; place-items: center; line-height: 1;
+}
+.bell-panel {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 60;
+  width: min(360px, calc(100vw - 24px));
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+.bell-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.bell-head .btn-link { font-size: 12px; }
+.bell-list { max-height: 60vh; overflow-y: auto; }
+.bell-empty { padding: 14px 12px; }
+.bell-item {
+  display: grid; gap: 3px; width: 100%; text-align: left; padding: 10px 12px;
+  background: none; border: none; border-bottom: 1px solid var(--line-soft);
+  color: var(--text-dim); font: inherit; font-size: 13px; line-height: 1.4; cursor: pointer;
+}
+.bell-item:last-child { border-bottom: none; }
+.bell-item.is-unread { color: var(--text); background: rgba(76, 141, 255, 0.07); }
+.bell-item.is-unread.is-alert { background: rgba(239, 68, 68, 0.08); }
+.bell-item:hover { background: var(--line-soft); }

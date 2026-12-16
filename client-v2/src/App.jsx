@@ -6,6 +6,7 @@ import EquipmentView from './components/EquipmentView.jsx';
 import TeamView from './components/TeamView.jsx';
 import ProjectView from './components/ProjectView.jsx';
 import Settings from './components/Settings.jsx';
+import NotificationBell from './components/NotificationBell.jsx';
 import { ButtonGroup, Toasts } from './components/ui.jsx';
 import useLabelWidth from './lib/useLabelWidth.js';
 import useHoldToSwitch from './lib/useHoldToSwitch.js';
@@ -218,6 +219,7 @@ export default function App({ layout }) {
             {user.isAdmin ? 'Admin' : user.isViewer ? 'Viewer' : 'User'}
           </span>
         </div>
+        {!user.isViewer && <NotificationBell memberId={user.memberId} />}
         {user.isAdmin && (
           <button
             className={`icon-btn${showSettings ? ' is-active' : ''}`}
