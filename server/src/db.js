@@ -470,6 +470,23 @@ export function initDb() {
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_kit_checkouts_item ON kit_checkouts(item_id, returned_at)`);
 
+  // Where the phone was when gear went out and came back (optional: the
+  // person may refuse location), the place name looked up from it, and the
+  // estimated return date. overdue_notified_at stops repeat alerts.
+  {
+    const have = new Set(db.pragma('table_info(kit_checkouts)').map((c) => c.name));
+    const add = (name, def) => { if (!have.has(name)) db.exec(`ALTER TABLE kit_checkouts ADD COLUMN ${name} ${def}`); };
+    add('due_date', "TEXT DEFAULT ''");
+    add('overdue_notified_at', "TEXT DEFAULT ''");
+    for (const side of ['out', 'return']) {
+      add(`${side}_lat`, 'REAL');
+      add(`${side}_lng`, 'REAL');
+      add(`${side}_accuracy`, 'REAL');
+      add(`${side}_place`, "TEXT DEFAULT ''");
+      add(`${side}_location_note`, "TEXT DEFAULT ''"); // why there is no fix
+    }
+  }
+
   // Per-day notes on a job, against one person or equipment item.
   //
   // Deliberately separate from schedule_entries.notes: this is an append-only
@@ -575,6 +592,10 @@ export function initDb() {
     CREATE INDEX IF NOT EXISTS idx_equipment_locations_member_seen
       ON equipment_locations(team_member_id, seen_at DESC);
   `);
+  // A place name for a position, filled in after the fact (check-out scans).
+  if (!db.pragma('table_info(equipment_locations)').some((c) => c.name === 'place')) {
+    db.exec(`ALTER TABLE equipment_locations ADD COLUMN place TEXT DEFAULT ''`);
+  }
 
   // Find My items the tracker Mac holds keys for (tags and Apple devices).
   // Keyed by the export's permanent identifier; linked to equipment by id.

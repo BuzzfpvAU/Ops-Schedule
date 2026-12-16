@@ -3,8 +3,10 @@ import { v4 as uuidv4 } from 'uuid';
 import { requireAdmin } from '../middleware/auth.js';
 import { findConflicts } from '../services/conflicts.js';
 import {
-  aestToday, dateRange, kitWindow, bookingRange, ensureBookingDay,
+  aestToday, addDays, dateRange, bookingRange, ensureBookingDay,
 } from '../services/bookings.js';
+import { lookupPlace } from '../services/geocodeSite.js';
+import { isOverdue, maybeSweepOverdue } from '../services/checkoutOverdue.js';
 import { buildKitLabelsPdf, scanUrl } from '../services/kitLabelPdf.js';
 import { labelSvg, labelsZip } from '../services/engraveLabels.js';
 
@@ -22,6 +24,11 @@ import { labelSvg, labelsZip } from '../services/engraveLabels.js';
 // Both kinds live in kit_checkouts: a box check-out has kit_id, an item
 // check-out has item_id. kit_checkout_items lists what went out either way,
 // which is how "is this item out?" is answered for items in boxes too.
+//
+// Each check-out carries an estimated return date (the booking runs to it,
+// and gear not back by then is flagged and alerted on) and, when the phone
+// shares it, the GPS position at check-out and at return. Positions also go
+// on the Equipment map as a "scan" ping for every item involved.
 //
 // Mounted behind requireAuth. Shared viewer accounts can look but not book.
 
@@ -81,7 +88,48 @@ function withJob(db, co) {
   const items = db.prepare(
     'SELECT equipment_id, equipment_name FROM kit_checkout_items WHERE checkout_id = ? ORDER BY equipment_name'
   ).all(co.id);
-  return { ...co, kind: co.item_id ? 'item' : 'box', job: job || null, items };
+  return { ...co, kind: co.item_id ? 'item' : 'box', overdue: isOverdue(co), job: job || null, items };
+}
+
+// { lat, lng, accuracy } from the phone, or null when it sent none or junk.
+function parsePosition(p) {
+  const lat = Number(p?.lat);
+  const lng = Number(p?.lng);
+  if (!p || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  const acc = Number(p.accuracy);
+  return { lat, lng, accuracy: Number.isFinite(acc) && acc >= 0 ? Math.round(acc) : null };
+}
+const locationNote = (v) => String(v || '').trim().slice(0, 80);
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function checkDueDate(due, today) {
+  if (!due) return 'Enter an estimated return date';
+  if (!DATE_RE.test(due) || Number.isNaN(Date.parse(due))) return 'The return date is not a valid date';
+  if (due < today) return 'The return date cannot be in the past';
+  if (due > addDays(today, 366)) return 'The return date is more than a year away';
+  return null;
+}
+
+// Put a scan position on the map for each item, then look the place name
+// up in the background and fill it in on the check-out and the pings.
+function recordPosition(db, { checkoutId, side, pos, itemIds }) {
+  if (!pos) return;
+  const seen = new Date().toISOString();
+  const ins = db.prepare(`
+    INSERT INTO equipment_locations (id, team_member_id, lat, lng, accuracy, source, seen_at)
+    VALUES (?, ?, ?, ?, ?, 'scan', ?)
+  `);
+  const pingIds = itemIds.map((itemId) => {
+    const id = uuidv4();
+    ins.run(id, itemId, pos.lat, pos.lng, pos.accuracy, seen);
+    return id;
+  });
+  Promise.resolve(lookupPlace(pos.lat, pos.lng)).then((place) => {
+    if (!place) return;
+    db.prepare(`UPDATE kit_checkouts SET ${side}_place = ? WHERE id = ?`).run(place, checkoutId);
+    const upd = db.prepare('UPDATE equipment_locations SET place = ? WHERE id = ?');
+    for (const id of pingIds) upd.run(place, id);
+  }).catch(() => {});
 }
 
 const outText = (co) =>
@@ -111,9 +159,20 @@ router.get('/jobs', (req, res) => {
   res.json(req.db.prepare(`${OPEN_JOBS} ORDER BY code`).all());
 });
 
+// Everything out right now, boxes and items alike, overdue first.
+router.get('/open', (req, res) => {
+  const db = req.db;
+  maybeSweepOverdue(db);
+  const rows = db.prepare(`SELECT * FROM kit_checkouts WHERE returned_at = '' ORDER BY due_date, out_at`).all();
+  const out = rows.map((r) => withJob(db, r));
+  out.sort((a, b) => (b.overdue - a.overdue) || String(a.due_date).localeCompare(String(b.due_date)));
+  res.json(out);
+});
+
 // Every box with its contents and current check-out (the admin overview).
 router.get('/kits', (req, res) => {
   const db = req.db;
+  maybeSweepOverdue(db);
   const kits = db.prepare('SELECT id, name, notes FROM equipment_kits ORDER BY name').all();
   res.json(kits.map((k) => ({ ...k, items: kitItems(db, k.id), open: withJob(db, openKitCheckout(db, k.id)) })));
 });
@@ -121,6 +180,7 @@ router.get('/kits', (req, res) => {
 // One box: what its scan page shows.
 router.get('/kits/:kitId', (req, res) => {
   const db = req.db;
+  maybeSweepOverdue(db);
   const kit = db.prepare('SELECT id, name, notes FROM equipment_kits WHERE id = ?').get(req.params.kitId);
   if (!kit) return res.status(404).json({ error: 'This box is not in the register (it may have been deleted)' });
   const items = kitItems(db, kit.id).map((i) => {
@@ -136,6 +196,7 @@ router.get('/kits/:kitId', (req, res) => {
 // One item: its register details plus check-out state. What its label opens.
 router.get('/items/:itemId', (req, res) => {
   const db = req.db;
+  maybeSweepOverdue(db);
   const item = db.prepare(`
     SELECT id, name, equipment_category, serial_number, description, contents, dimensions, weight,
            serviceable, active, dangerous_goods, un_codes, info_url, sds_url
@@ -159,7 +220,8 @@ router.get('/items/:itemId', (req, res) => {
 });
 
 // ── Check out ──
-// Body: { kit_id | item_id, member_id, job_id?, job_text?, notes? }
+// Body: { kit_id | item_id, member_id, job_id?, job_text?, due_date, notes?,
+//         position?: { lat, lng, accuracy }, location_note? }
 router.post('/', noViewers, (req, res) => {
   const db = req.db;
   const b = req.body || {};
@@ -210,22 +272,27 @@ router.post('/', noViewers, (req, res) => {
   if (resolved.error) return res.status(400).json({ error: resolved.error });
   const { job, ref } = resolved;
 
-  const id = uuidv4();
   const today = aestToday();
+  const due = String(b.due_date || '').trim();
+  const dueError = checkDueDate(due, today);
+  if (dueError) return res.status(400).json({ error: dueError });
+  const pos = parsePosition(b.position);
+
+  const id = uuidv4();
   const conflicts = [];
   let booked = null;
 
   const tx = db.transaction(() => {
     db.prepare(`
-      INSERT INTO kit_checkouts (id, kit_id, item_id, kit_name, job_id, job_ref, member_id, member_name, notes, out_by_id, out_by_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO kit_checkouts (id, kit_id, item_id, kit_name, job_id, job_ref, member_id, member_name, notes,
+        out_by_id, out_by_name, due_date, out_lat, out_lng, out_accuracy, out_location_note)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, label.kit_id, label.item_id, label.name, job?.id || '', ref, member.id, member.name,
-      String(b.notes || '').trim(), req.user.memberId, req.user.name || '');
+      String(b.notes || '').trim(), req.user.memberId, req.user.name || '',
+      due, pos?.lat ?? null, pos?.lng ?? null, pos?.accuracy ?? null, pos ? '' : locationNote(b.location_note) || 'not shared');
 
-    // Book from today to the end of the job's window (or just today when the
-    // job has no dates yet, or has already finished).
-    const win = job ? kitWindow(db, job.id) : null;
-    const to = win?.to_date && win.to_date > today ? win.to_date : today;
+    // Book from today to the estimated return date.
+    const to = due;
     if (job && items.length) booked = { from: today, to };
 
     const insItem = db.prepare(`
@@ -252,6 +319,7 @@ router.post('/', noViewers, (req, res) => {
       }
       insItem.run(id, item.id, item.name, created);
     }
+    recordPosition(db, { checkoutId: id, side: 'out', pos, itemIds: items.map((i) => i.id) });
   });
   tx();
 
@@ -266,7 +334,7 @@ router.post('/', noViewers, (req, res) => {
 });
 
 // ── Return ──
-// Body: { note? }
+// Body: { note?, position?: { lat, lng, accuracy }, location_note? }
 router.post('/:id/return', noViewers, (req, res) => {
   const db = req.db;
   const co = db.prepare('SELECT * FROM kit_checkouts WHERE id = ?').get(req.params.id);
@@ -274,13 +342,20 @@ router.post('/:id/return', noViewers, (req, res) => {
   if (co.returned_at) return res.status(409).json({ error: 'Already returned' });
 
   const today = aestToday();
+  const pos = parsePosition(req.body?.position);
   let released = 0;
   const tx = db.transaction(() => {
     db.prepare(`
       UPDATE kit_checkouts
-      SET returned_at = datetime('now', '+10 hours'), returned_by_id = ?, returned_by_name = ?, return_note = ?
+      SET returned_at = datetime('now', '+10 hours'), returned_by_id = ?, returned_by_name = ?, return_note = ?,
+          return_lat = ?, return_lng = ?, return_accuracy = ?, return_location_note = ?
       WHERE id = ?
-    `).run(req.user.memberId, req.user.name || '', String(req.body?.note || '').trim(), co.id);
+    `).run(req.user.memberId, req.user.name || '', String(req.body?.note || '').trim(),
+      pos?.lat ?? null, pos?.lng ?? null, pos?.accuracy ?? null,
+      pos ? '' : locationNote(req.body?.location_note) || 'not shared', co.id);
+    const itemIds = db.prepare('SELECT equipment_id FROM kit_checkout_items WHERE checkout_id = ?').all(co.id)
+      .map((r) => r.equipment_id);
+    recordPosition(db, { checkoutId: co.id, side: 'return', pos, itemIds });
 
     // Free the days ahead that this check-out booked, so the gear shows as
     // available again. Today stays: it was out today.
@@ -298,6 +373,34 @@ router.post('/:id/return', noViewers, (req, res) => {
     checkout: withJob(db, db.prepare('SELECT * FROM kit_checkouts WHERE id = ?').get(co.id)),
     released_days: released,
   });
+});
+
+// ── Change the estimated return date ──
+// Body: { due_date }. The booking follows: days up to the new date are added,
+// and days after it that the check-out itself booked are dropped. A new date
+// from today on clears the overdue alert so a later miss alerts again.
+router.patch('/:id/due', noViewers, (req, res) => {
+  const db = req.db;
+  const co = db.prepare('SELECT * FROM kit_checkouts WHERE id = ?').get(req.params.id);
+  if (!co) return res.status(404).json({ error: 'Check-out not found' });
+  if (co.returned_at) return res.status(409).json({ error: 'Already returned' });
+  const today = aestToday();
+  const due = String(req.body?.due_date || '').trim();
+  const dueError = checkDueDate(due, today);
+  if (dueError) return res.status(400).json({ error: dueError });
+
+  const tx = db.transaction(() => {
+    db.prepare(`UPDATE kit_checkouts SET due_date = ?, overdue_notified_at = '' WHERE id = ?`).run(due, co.id);
+    if (!co.job_id) return;
+    const rows = db.prepare('SELECT equipment_id, created_assignment FROM kit_checkout_items WHERE checkout_id = ?').all(co.id);
+    const trim = db.prepare('DELETE FROM schedule_entries WHERE job_id = ? AND team_member_id = ? AND date > ?');
+    for (const r of rows) {
+      for (const d of dateRange(today, due)) ensureBookingDay(db, co.job_id, r.equipment_id, d);
+      if (r.created_assignment) trim.run(co.job_id, r.equipment_id, due);
+    }
+  });
+  tx();
+  res.json({ checkout: withJob(db, db.prepare('SELECT * FROM kit_checkouts WHERE id = ?').get(co.id)) });
 });
 
 // ── Printed box labels (PDF) ──

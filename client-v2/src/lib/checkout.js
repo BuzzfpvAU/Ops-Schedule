@@ -48,3 +48,28 @@ export function fmtWhen(stamp) {
   const hh = h % 12 === 0 ? 12 : h % 12;
   return `${dow} ${d} ${mon}, ${hh}:${String(mi).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
 }
+
+/** The estimated return date to offer: the job's planned end, else today. */
+export function defaultDueDate(job, today) {
+  const end = job?.planned_end;
+  return end && end >= today ? end : today;
+}
+
+/** A link that opens the position in the phone's maps app. */
+export const mapsUrl = (lat, lng) => `https://www.google.com/maps?q=${lat},${lng}`;
+
+/**
+ * How a recorded position reads: the place name when it has been looked up,
+ * else the coordinates; with the GPS accuracy, or why there is none.
+ */
+export function whereText({ lat, lng, accuracy, place, note }) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return note ? `No location (${note})` : 'No location';
+  const at = place || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  return Number.isFinite(accuracy) ? `${at} (±${Math.round(accuracy)} m)` : at;
+}
+
+/** A check-out's out / return position, in whereText's shape. */
+export const sideOf = (co, side) => ({
+  lat: co?.[`${side}_lat`], lng: co?.[`${side}_lng`], accuracy: co?.[`${side}_accuracy`],
+  place: co?.[`${side}_place`], note: co?.[`${side}_location_note`],
+});

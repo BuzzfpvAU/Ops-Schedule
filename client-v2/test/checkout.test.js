@@ -37,3 +37,18 @@ test('fmtWhen reads the server timestamp as written', () => {
   assert.equal(fmtWhen('2026-12-16 09:04:00'), 'Wed 16 Dec, 9:04 am');
   assert.equal(fmtWhen('2026-12-16 12:30:00'), 'Wed 16 Dec, 12:30 pm');
 });
+
+import { defaultDueDate, whereText, sideOf } from '../src/lib/checkout.js';
+
+test('the return date defaults to the job end, or today if that has passed', () => {
+  assert.equal(defaultDueDate({ planned_end: '2026-12-19' }, '2026-12-16'), '2026-12-19');
+  assert.equal(defaultDueDate({ planned_end: '2026-12-10' }, '2026-12-16'), '2026-12-16');
+  assert.equal(defaultDueDate(null, '2026-12-16'), '2026-12-16');
+});
+
+test('a position reads as its place, else coordinates, with accuracy', () => {
+  assert.equal(whereText({ lat: -20.7311, lng: 116.8456, accuracy: 12.4, place: 'Karratha, WA' }), 'Karratha, WA (±12 m)');
+  assert.equal(whereText({ lat: -20.73114, lng: 116.84567 }), '-20.7311, 116.8457');
+  assert.equal(whereText({ lat: null, lng: null, note: 'permission denied' }), 'No location (permission denied)');
+  assert.equal(whereText(sideOf({ return_lat: 1, return_lng: 2, return_place: 'Perth' }, 'return')), 'Perth');
+});

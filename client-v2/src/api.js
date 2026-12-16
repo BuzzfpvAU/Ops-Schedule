@@ -242,8 +242,10 @@ export const getCheckoutJobs = () => api('/checkouts/jobs');
 export const getCheckoutKits = () => api('/checkouts/kits');
 export const getScanKit = (kitId) => api(`/checkouts/kits/${encodeURIComponent(kitId)}`);
 export const checkOutKit = (data) => api('/checkouts', { method: 'POST', body: JSON.stringify(data) });
-export const returnKit = (checkoutId, note) =>
-  api(`/checkouts/${checkoutId}/return`, { method: 'POST', body: JSON.stringify({ note }) });
+export const returnKit = (checkoutId, data) =>
+  api(`/checkouts/${checkoutId}/return`, { method: 'POST', body: JSON.stringify(data) });
+export const setCheckoutDue = (checkoutId, due_date) =>
+  api(`/checkouts/${checkoutId}/due`, { method: 'PATCH', body: JSON.stringify({ due_date }) });
 export const kitLabelsUrl = (kitIds) =>
   `${API}/checkouts/labels.pdf${kitIds?.length ? `?${kitIds.map((id) => `kit=${encodeURIComponent(id)}`).join('&')}` : ''}`;
 export const getKitScanUrl = (kitId) => api(`/checkouts/kits/${encodeURIComponent(kitId)}/scan-url`);
@@ -273,3 +275,10 @@ export async function downloadEngraveZip({ items = [], kits = [], invert = false
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
+export const getOpenCheckouts = () => api('/checkouts/open');
+
+// ── Notifications (the same table the v1 bell reads) ──
+export const getNotifications = (memberId) => api(`/notifications/member/${memberId}`);
+export const getUnreadCount = (memberId) => api(`/notifications/member/${memberId}/unread`);
+export const markNotificationRead = (id) => api(`/notifications/${id}/read`, { method: 'PUT' });
+export const markAllNotificationsRead = (memberId) => api(`/notifications/member/${memberId}/read-all`, { method: 'PUT' });

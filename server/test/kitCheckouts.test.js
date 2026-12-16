@@ -37,7 +37,7 @@ after(() => {
 
 beforeEach(() => {
   currentUser = ADMIN;
-  db.exec(`DELETE FROM kit_checkout_items; DELETE FROM kit_checkouts; DELETE FROM equipment_kit_items;
+  db.exec(`DELETE FROM kit_checkout_items; DELETE FROM kit_checkouts; DELETE FROM equipment_locations; DELETE FROM equipment_kit_items;
            DELETE FROM equipment_kits; DELETE FROM schedule_entries; DELETE FROM job_equipment; DELETE FROM jobs;`);
   db.exec("DELETE FROM team_members WHERE id IN ('m1','m2','e1','e2')");
   db.prepare("INSERT INTO team_members (id, name) VALUES ('m1', 'Alex')").run();
@@ -54,6 +54,8 @@ beforeEach(() => {
 });
 
 const call = async (method, p, body) => {
+  // Check-outs need a return date; default it to the live job's end.
+  if (method === 'POST' && p === '/' && body && !('due_date' in body)) body = { ...body, due_date: addDays(today, 3) };
   const r = await fetch(`${baseUrl}/api/checkouts${p}`, {
     method, headers: { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -227,4 +229,90 @@ test('the engraving zip holds one SVG per label, named after it', async () => {
   assert.equal(r.status, 200);
   const names = Object.keys(unzipSync(new Uint8Array(r.body))).sort();
   assert.deepEqual(names, ['Batteries.svg', 'README.txt', 'Scout-drone-SC-0042.svg', 'box-Scout-case-1.svg']);
+});
+
+// ── GPS and return dates ──
+
+test('the GPS position is kept on the check-out and put on the map with its place name', async () => {
+  const { setReverseGeocoder } = await import('../src/services/geocodeSite.js');
+  setReverseGeocoder(async () => 'Karratha, Western Australia');
+  try {
+    const r = await call('POST', '/', {
+      kit_id: 'k1', member_id: 'm2', job_id: 'j1', position: { lat: -20.73, lng: 116.85, accuracy: 12.4 },
+    });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.checkout.out_lat, -20.73);
+    assert.equal(r.body.checkout.out_accuracy, 12);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const co = db.prepare('SELECT out_place FROM kit_checkouts WHERE id = ?').get(r.body.checkout.id);
+    assert.equal(co.out_place, 'Karratha, Western Australia');
+    const pings = db.prepare("SELECT team_member_id, source, place FROM equipment_locations ORDER BY team_member_id").all();
+    assert.deepEqual(pings.map(p => [p.team_member_id, p.source, p.place]),
+      [['e1', 'scan', 'Karratha, Western Australia'], ['e2', 'scan', 'Karratha, Western Australia']]);
+
+    const back = await call('POST', `/${r.body.checkout.id}/return`, { position: { lat: -31.95, lng: 115.86 } });
+    assert.equal(back.body.checkout.return_lat, -31.95);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM equipment_locations').get().n, 4);
+  } finally {
+    setReverseGeocoder(null);
+    db.exec('DELETE FROM equipment_locations');
+  }
+});
+
+test('without a position the check-out still goes through and says why', async () => {
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1', location_note: 'permission denied' });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.checkout.out_lat, null);
+  assert.equal(r.body.checkout.out_location_note, 'permission denied');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM equipment_locations').get().n, 0);
+});
+
+test('a return date is required and cannot be in the past', async () => {
+  assert.equal((await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1', due_date: '' })).status, 400);
+  assert.equal((await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1', due_date: addDays(today, -1) })).status, 400);
+  assert.equal((await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1', due_date: 'soon' })).status, 400);
+});
+
+test('the booking runs from today to the return date, not the job end', async () => {
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1', due_date: addDays(today, 6) });
+  assert.equal(r.body.booked.to, addDays(today, 6));
+  assert.deepEqual(dates('j1', 'e1'), [0, 1, 2, 3, 4, 5, 6].map(n => addDays(today, n)));
+});
+
+test('overdue gear is flagged and alerts admins and the holder once', async () => {
+  const { sweepOverdue } = await import('../src/services/checkoutOverdue.js');
+  db.exec('DELETE FROM notifications');
+  db.prepare("UPDATE team_members SET is_admin = 1, active = 1 WHERE id = 'm1'").run();
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1', due_date: today });
+  // Tomorrow it is a day late.
+  assert.equal(sweepOverdue(db, addDays(today, 1)), 1);
+  assert.equal(sweepOverdue(db, addDays(today, 2)), 0);
+  const notes = db.prepare('SELECT team_member_id, message FROM notifications ORDER BY team_member_id').all();
+  assert.deepEqual(notes.map(n => n.team_member_id), ['m1', 'm2']);
+  assert.match(notes[0].message, /^Overdue: box Scout case 1 with Sam \(J1234\)/);
+  db.prepare('UPDATE kit_checkouts SET due_date = ? WHERE id = ?').run(addDays(today, -1), r.body.checkout.id);
+  assert.equal((await call('GET', '/kits/k1')).body.open.overdue, true);
+});
+
+test('changing the return date moves the booking and re-arms the alert', async () => {
+  const out = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1', due_date: addDays(today, 3) });
+  db.prepare("UPDATE kit_checkouts SET overdue_notified_at = 'x' WHERE id = ?").run(out.body.checkout.id);
+  const later = await call('PATCH', `/${out.body.checkout.id}/due`, { due_date: addDays(today, 5) });
+  assert.equal(later.status, 200);
+  assert.equal(later.body.checkout.due_date, addDays(today, 5));
+  assert.equal(later.body.checkout.overdue_notified_at, '');
+  assert.equal(dates('j1', 'e1').at(-1), addDays(today, 5));
+  await call('PATCH', `/${out.body.checkout.id}/due`, { due_date: addDays(today, 1) });
+  assert.deepEqual(dates('j1', 'e1'), [today, addDays(today, 1)]);
+});
+
+test('the open list holds boxes and items, overdue first', async () => {
+  const box = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1', due_date: addDays(today, 2) });
+  db.prepare("INSERT INTO team_members (id, name, is_equipment, serviceable) VALUES ('e9', 'Spare tablet', 1, 1)").run();
+  const item = await call('POST', '/', { item_id: 'e9', member_id: 'm1', job_text: 'office', due_date: today });
+  db.prepare('UPDATE kit_checkouts SET due_date = ? WHERE id = ?').run(addDays(today, -1), item.body.checkout.id);
+  const r = await call('GET', '/open');
+  assert.deepEqual(r.body.map(c => [c.kit_name, c.kind, c.overdue]), [['Spare tablet', 'item', true], ['Scout case 1', 'box', false]]);
+  assert.equal(box.status, 201);
+  db.exec("DELETE FROM team_members WHERE id = 'e9'");
 });

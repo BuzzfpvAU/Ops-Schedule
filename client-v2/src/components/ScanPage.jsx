@@ -2,10 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth.jsx';
 import Login from './Login.jsx';
 import {
-  getScanKit, getScanItem, getCheckoutJobs, getTeamMembers, checkOutKit, returnKit, inspectionPdfUrl,
+  getScanKit, getScanItem, getCheckoutJobs, getTeamMembers, checkOutKit, returnKit, setCheckoutDue, inspectionPdfUrl,
 } from '../api.js';
-import { searchJobs, exactJob, jobRef, fmtWhen } from '../lib/checkout.js';
-import { fmtShort } from '../lib/dates.js';
+import {
+  searchJobs, exactJob, jobRef, fmtWhen, defaultDueDate, mapsUrl, whereText, sideOf,
+} from '../lib/checkout.js';
+import { fmtShort, today as todayIso, addDays } from '../lib/dates.js';
+import useGeoFix from '../lib/useGeoFix.js';
 
 // ── Scan page ────────────────────────────────────────────────────────────
 //
@@ -52,7 +55,7 @@ export default function ScanPage({ kitId, itemId }) {
               <InBox open={data.open} />
             ) : data.open ? (
               <ReturnForm open={data.open} noun={isItem ? 'item' : 'box'} canAct={!user.isViewer}
-                onDone={(r) => { setDone({ kind: 'return', ...r }); load(); }} />
+                onDone={(r) => { setDone({ kind: 'return', ...r }); load(); }} onChanged={load} />
             ) : (
               <CheckoutForm target={isItem ? { item_id: data.item.id } : { kit_id: data.kit.id }}
                 noun={isItem ? 'item' : 'box'} user={user} canAct={!user.isViewer}
@@ -68,7 +71,32 @@ export default function ScanPage({ kitId, itemId }) {
 }
 
 function StatusPill({ open }) {
-  return <span className={`scan-pill ${open ? 'is-out' : 'is-in'}`}>{open ? 'Checked out' : 'In'}</span>;
+  const cls = !open ? 'is-in' : open.overdue ? 'is-late' : 'is-out';
+  return <span className={`scan-pill ${cls}`}>{!open ? 'In' : open.overdue ? 'Overdue' : 'Checked out'}</span>;
+}
+
+// Where the phone is, while the form is open. Sent with the form if there
+// is a fix; otherwise the form still goes and the reason is recorded.
+function GeoStatus({ geo }) {
+  if (geo.status === 'ok') {
+    return <div className="scan-geo is-ok">📍 Location captured (±{Math.round(geo.pos.accuracy)} m)</div>;
+  }
+  if (geo.status === 'asking') return <div className="scan-geo">📍 Getting your location…</div>;
+  return (
+    <div className="scan-geo is-warn">
+      📍 No location ({geo.note}). It will be logged without one.
+      {geo.note === 'permission denied' && ' To include it, allow location for this site in your browser settings.'}
+    </div>
+  );
+}
+
+// A recorded position, linked to the maps app when there is one.
+// `label` ("From", "Out at"…) is left off when there is no position.
+function Where({ co, side, label }) {
+  const w = sideOf(co, side);
+  const text = whereText(w);
+  if (!Number.isFinite(w.lat)) return <span className="scan-dim">{text}</span>;
+  return <>{label && <span className="scan-dim">{label} </span>}<a href={mapsUrl(w.lat, w.lng)} target="_blank" rel="noreferrer">{text}</a></>;
 }
 
 function BoxHeader({ data }) {
@@ -157,6 +185,8 @@ function InBox({ open }) {
           {open.job && <span className="scan-dim"> · {open.job.name}</span>}
         </div>
         <div><span className="scan-dim">Since</span> {fmtWhen(open.out_at)}</div>
+        <DueLine open={open} />
+        <div><Where co={open} side="out" label="From" /></div>
       </div>
       <p className="scan-dim scan-note">It comes back when the box is returned — scan the box&rsquo;s label to return it.</p>
     </div>
@@ -171,9 +201,12 @@ function CheckoutForm({ target, noun, user, canAct, onDone }) {
   const [picked, setPicked] = useState(null); // a job chosen from the list
   const [listOpen, setListOpen] = useState(false);
   const [notes, setNotes] = useState('');
+  const [due, setDue] = useState(todayIso());
+  const [dueTouched, setDueTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const blurTimer = useRef(null);
+  const geo = useGeoFix(canAct);
 
   useEffect(() => {
     getTeamMembers().then(setMembers).catch(() => setMembers([]));
@@ -183,16 +216,23 @@ function CheckoutForm({ target, noun, user, canAct, onDone }) {
   const matches = useMemo(() => searchJobs(jobs, jobText), [jobs, jobText]);
   const job = picked || exactJob(jobs, jobText);
 
+  // Follow the job's end date until the person picks a date themselves.
+  useEffect(() => {
+    if (!dueTouched) setDue(defaultDueDate(job, todayIso()));
+  }, [job, dueTouched]);
+
   const pick = (j) => { setPicked(j); setJobText(jobRef(j)); setListOpen(false); };
 
   const submit = async (e) => {
     e.preventDefault();
     if (!jobText.trim()) { setError('Enter the job number'); return; }
+    if (!due) { setError('Enter an estimated return date'); return; }
     setBusy(true);
     setError('');
     try {
+      const where = await geo.settle();
       const r = await checkOutKit({
-        ...target, member_id: memberId, notes,
+        ...target, member_id: memberId, notes, due_date: due, ...where,
         ...(job ? { job_id: job.id } : { job_text: jobText }),
       });
       onDone(r);
@@ -246,38 +286,84 @@ function CheckoutForm({ target, noun, user, canAct, onDone }) {
       </div>
       {jobText.trim() && (
         job ? (
-          <div className="scan-hint is-ok">
-            ✓ {job.name}
-            {job.planned_end ? ` — booked on the timeline until ${fmtShort(job.planned_end)}` : ' — booked on the timeline'}
-          </div>
+          <div className="scan-hint is-ok">✓ {job.name}{job.planned_end ? ` · ends ${fmtShort(job.planned_end)}` : ''}</div>
         ) : (
           <div className="scan-hint is-warn">Not an open job in the schedule — the check-out is logged but nothing is booked.</div>
         )
       )}
 
+      <label htmlFor="scan-due">Back by (estimated)</label>
+      <input id="scan-due" type="date" required value={due} min={todayIso()} max={addDays(todayIso(), 366)}
+             onChange={(e) => { setDue(e.target.value); setDueTouched(true); }} />
+      {job && <div className="scan-hint">Booked on the timeline until this date.</div>}
+
       <label htmlFor="scan-notes">Notes <span className="scan-dim">(optional)</span></label>
       <input id="scan-notes" type="text" value={notes} onChange={(e) => setNotes(e.target.value)}
              placeholder={noun === 'box' ? 'e.g. taking the spare batteries too' : 'e.g. going with the Scout kit'} />
 
+      <GeoStatus geo={geo} />
       {error && <div className="banner banner-danger">{error}</div>}
       <button className="btn btn-primary scan-go" type="submit" disabled={busy}>
-        {busy ? 'Checking out…' : `Check out ${noun}`}
+        {busy ? (geo.status === 'asking' ? 'Getting location…' : 'Checking out…') : `Check out ${noun}`}
       </button>
     </form>
   );
 }
 
-function ReturnForm({ open, noun, canAct, onDone }) {
+// The estimated return date, flagged when it has passed, with a way to move
+// it (the job ran over) without returning and checking out again.
+function DueLine({ open, canEdit, onChanged }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(open.due_date || todayIso());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (!open.due_date && !canEdit) return null;
+
+  const save = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await setCheckoutDue(open.id, value);
+      setEditing(false);
+      onChanged?.();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <span className="scan-dim">Back by</span>{' '}
+      {open.due_date ? <strong className={open.overdue ? 'scan-late' : ''}>{fmtShort(open.due_date)}{open.overdue ? ' — overdue' : ''}</strong> : <span className="scan-dim">not set</span>}
+      {canEdit && !editing && (
+        <button type="button" className="btn-link scan-change" onClick={() => setEditing(true)}>Change</button>
+      )}
+      {editing && (
+        <div className="scan-due-edit">
+          <input type="date" value={value} min={todayIso()} max={addDays(todayIso(), 366)} onChange={(e) => setValue(e.target.value)} />
+          <button type="button" className="btn btn-primary" disabled={busy || !value} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
+          <button type="button" className="btn" onClick={() => setEditing(false)}>Cancel</button>
+          {error && <div className="scan-late">{error}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReturnForm({ open, noun, canAct, onDone, onChanged }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const geo = useGeoFix(canAct);
 
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
     setError('');
     try {
-      onDone(await returnKit(open.id, note));
+      onDone(await returnKit(open.id, { note, ...(await geo.settle()) }));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -294,6 +380,8 @@ function ReturnForm({ open, noun, canAct, onDone }) {
           {open.job && <span className="scan-dim"> · {open.job.name}</span>}
         </div>
         <div><span className="scan-dim">Since</span> {fmtWhen(open.out_at)}</div>
+        <DueLine open={open} canEdit={canAct} onChanged={onChanged} />
+        <div><Where co={open} side="out" label="From" /></div>
         {open.notes && <div className="scan-dim">“{open.notes}”</div>}
       </div>
       {canAct ? (
@@ -301,9 +389,10 @@ function ReturnForm({ open, noun, canAct, onDone }) {
           <label htmlFor="scan-rnote">Return note <span className="scan-dim">(optional)</span></label>
           <input id="scan-rnote" type="text" value={note} onChange={(e) => setNote(e.target.value)}
                  placeholder="e.g. one prop chipped" />
+          <GeoStatus geo={geo} />
           {error && <div className="banner banner-danger">{error}</div>}
           <button className="btn btn-primary scan-go" type="submit" disabled={busy}>
-            {busy ? 'Returning…' : `Return ${noun}`}
+            {busy ? (geo.status === 'asking' ? 'Getting location…' : 'Returning…') : `Return ${noun}`}
           </button>
         </>
       ) : (
@@ -322,6 +411,10 @@ function Done({ result, onNext }) {
         <>
           <h2>Checked out to {co.member_name}</h2>
           <p>for {co.job_ref}{co.job ? ` — ${co.job.name}` : ''}</p>
+          <p className="scan-dim">Back by {fmtShort(co.due_date)}</p>
+          {!Number.isFinite(co.out_lat) && (
+            <p className="scan-dim">Logged without a location ({co.out_location_note || 'not shared'}).</p>
+          )}
           {result.booked && (
             <p className="scan-dim">
               Booked on the timeline {fmtShort(result.booked.from)}
@@ -373,8 +466,10 @@ function History({ rows, showBox }) {
             <strong>{r.member_name}</strong> · {r.job_ref}
             {showBox && r.kit_id && <span className="scan-dim"> · in {r.kit_name}</span>}
             <div className="scan-dim">
-              Out {fmtWhen(r.out_at)}{r.returned_at ? ` · back ${fmtWhen(r.returned_at)}` : ' · still out'}
+              Out {fmtWhen(r.out_at)}{r.returned_at ? ` · back ${fmtWhen(r.returned_at)}` : ` · still out${r.due_date ? `, due ${fmtShort(r.due_date)}` : ''}`}
             </div>
+            <div className="scan-dim"><Where co={r} side="out" label="Out at" /></div>
+            {r.returned_at && <div className="scan-dim"><Where co={r} side="return" label="Back at" /></div>}
             {r.return_note && <div className="scan-dim">“{r.return_note}”</div>}
           </li>
         ))}
