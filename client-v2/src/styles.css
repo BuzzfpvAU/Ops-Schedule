@@ -2405,3 +2405,12 @@ body.is-dragging-bar, body.is-dragging-bar * { cursor: grabbing !important; user
 .bell-item.is-unread { color: var(--text); background: rgba(76, 141, 255, 0.07); }
 .bell-item.is-unread.is-alert { background: rgba(239, 68, 68, 0.08); }
 .bell-item:hover { background: var(--line-soft); }
+
+/* Phones zoom into any field under 16px when it is tapped, and stay zoomed
+   after signing in. Sign-in fields are 16px on phones and on QR visits. */
+@media (max-width: 760px), (pointer: coarse) {
+  .login-card input { font-size: 16px; }
+}
+body.is-qr .login-card { max-width: 420px; padding: 24px 20px; }
+body.is-qr .login-card input { font-size: 16px; padding: 12px; }
+body.is-qr .login-card .btn-primary { padding: 13px; font-size: 16px; }

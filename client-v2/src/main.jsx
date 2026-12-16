@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AuthProvider } from './auth.jsx';
 import App from './App.jsx';
 import MobileApp from './components/MobileApp.jsx';
-import useLayout from './lib/layout.js';
+import useLayout, { markQrVisit } from './lib/layout.js';
 import PackingList from './components/PackingList.jsx';
 import ScanPage from './components/ScanPage.jsx';
 import './styles.css';
@@ -17,6 +17,12 @@ if (packingJob) document.body.classList.add('is-report');
 // ?item=<equipmentId> for a single item.
 const scanKit = params.get('scan');
 const scanItem = params.get('item');
+// Anything reached from a QR label is on a phone: the scan page, its
+// sign-in, and the app itself if they go on into it (?layout=mobile).
+if (scanKit || scanItem || params.get('layout') === 'mobile') {
+  markQrVisit();
+  document.body.classList.add('is-qr');
+}
 
 // Phones get the field layout, everything else the planning layout; each
 // can switch to the other (see lib/layout.js).
