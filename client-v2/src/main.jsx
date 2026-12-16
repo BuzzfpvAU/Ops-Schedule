@@ -13,8 +13,10 @@ import './styles.css';
 const params = new URLSearchParams(window.location.search);
 const packingJob = params.get('packing');
 if (packingJob) document.body.classList.add('is-report');
-// A box's QR label opens ?scan=<kitId>: the check-out page on its own.
+// QR labels open the check-out page on its own: ?scan=<kitId> for a box,
+// ?item=<equipmentId> for a single item.
 const scanKit = params.get('scan');
+const scanItem = params.get('item');
 
 // Phones get the field layout, everything else the planning layout; each
 // can switch to the other (see lib/layout.js).
@@ -36,6 +38,7 @@ createRoot(document.getElementById('root')).render(
     <AuthProvider>
       {packingJob ? <PackingList jobId={packingJob} />
         : scanKit ? <ScanPage kitId={scanKit} />
+        : scanItem ? <ScanPage itemId={scanItem} />
         : <Root />}
     </AuthProvider>
   </React.StrictMode>

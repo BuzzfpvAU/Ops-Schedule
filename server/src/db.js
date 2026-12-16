@@ -463,6 +463,12 @@ export function initDb() {
       FOREIGN KEY (checkout_id) REFERENCES kit_checkouts(id) ON DELETE CASCADE
     );
   `);
+  // A single item can be checked out on its own (its own QR label). Such a
+  // check-out has item_id set and kit_id empty.
+  if (!db.pragma('table_info(kit_checkouts)').some((c) => c.name === 'item_id')) {
+    db.exec(`ALTER TABLE kit_checkouts ADD COLUMN item_id TEXT DEFAULT ''`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_kit_checkouts_item ON kit_checkouts(item_id, returned_at)`);
 
   // Per-day notes on a job, against one person or equipment item.
   //

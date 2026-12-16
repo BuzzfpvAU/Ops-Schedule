@@ -250,3 +250,26 @@ export const getKitScanUrl = (kitId) => api(`/checkouts/kits/${encodeURIComponen
 export const createKit = (data) => api('/equipment/kits', { method: 'POST', body: JSON.stringify(data) });
 export const updateKit = (id, data) => api(`/equipment/kits/${id}`, { method: 'PUT', body: JSON.stringify(data) });
 export const deleteKit = (id) => api(`/equipment/kits/${id}`, { method: 'DELETE' });
+export const getScanItem = (itemId) => api(`/checkouts/items/${encodeURIComponent(itemId)}`);
+export const engraveSvgUrl = ({ item, kit, invert }) =>
+  `${API}/checkouts/engrave.svg?${item ? `item=${encodeURIComponent(item)}` : `kit=${encodeURIComponent(kit)}`}${invert ? '&invert=1' : ''}`;
+// POST, so a long selection does not overflow the URL; saved via a blob link.
+export async function downloadEngraveZip({ items = [], kits = [], invert = false }) {
+  const res = await fetch(`${API}/checkouts/engrave.zip`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ items, kits, invert }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(err.error || `API error ${res.status}`);
+  }
+  const name = res.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] || 'engraving-labels.zip';
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}

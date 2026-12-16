@@ -6,15 +6,22 @@ import {
   aestToday, dateRange, kitWindow, bookingRange, ensureBookingDay,
 } from '../services/bookings.js';
 import { buildKitLabelsPdf, scanUrl } from '../services/kitLabelPdf.js';
+import { labelSvg, labelsZip } from '../services/engraveLabels.js';
 
-// ── Box check-out / return ────────────────────────────────────────────
+// ── Equipment check-out / return by QR code ───────────────────────────
 //
-// A box is an equipment kit with a QR label (see services/kitLabelPdf.js).
-// Scanning it opens /v2/?scan=<kitId>, which asks who is taking it and for
-// which job. Checking out books every item in the box on that job from
-// today to the end of the job's window, so the Equipment timeline and clash
-// detection see it; returning ends the check-out and drops any days after
-// today that the check-out itself had booked.
+// Two kinds of label:
+//   • a box (an equipment kit) opens /v2/?scan=<kitId>;
+//   • a single item opens /v2/?item=<equipmentId>, showing its details too.
+// Either asks who is taking it and for which job. Checking out books what
+// is taken on that job from today to the end of the job's window, so the
+// Equipment timeline and clash detection see it; returning ends the
+// check-out and drops any days after today that the check-out itself had
+// booked.
+//
+// Both kinds live in kit_checkouts: a box check-out has kit_id, an item
+// check-out has item_id. kit_checkout_items lists what went out either way,
+// which is how "is this item out?" is answered for items in boxes too.
 //
 // Mounted behind requireAuth. Shared viewer accounts can look but not book.
 
@@ -32,6 +39,9 @@ function baseUrl(req) {
   return `${proto}://${req.get('host')}`;
 }
 
+export const itemUrl = (base, itemId) =>
+  `${String(base).replace(/\/+$/, '')}/v2/?item=${encodeURIComponent(itemId)}`;
+
 const noViewers = (req, res, next) => {
   if (req.user?.isViewer) return res.status(403).json({ error: 'Viewer accounts cannot check gear in or out' });
   next();
@@ -47,10 +57,20 @@ function kitItems(db, kitId) {
   `).all(kitId);
 }
 
-function openCheckout(db, kitId) {
+function openKitCheckout(db, kitId) {
   return db.prepare(`
     SELECT * FROM kit_checkouts WHERE kit_id = ? AND returned_at = '' ORDER BY out_at DESC LIMIT 1
   `).get(kitId) || null;
+}
+
+// The open check-out an item is part of — on its own or inside a box.
+function openForItem(db, itemId) {
+  return db.prepare(`
+    SELECT kc.* FROM kit_checkouts kc
+    JOIN kit_checkout_items ki ON ki.checkout_id = kc.id
+    WHERE ki.equipment_id = ? AND kc.returned_at = ''
+    ORDER BY kc.out_at DESC LIMIT 1
+  `).get(itemId) || null;
 }
 
 function withJob(db, co) {
@@ -61,8 +81,11 @@ function withJob(db, co) {
   const items = db.prepare(
     'SELECT equipment_id, equipment_name FROM kit_checkout_items WHERE checkout_id = ? ORDER BY equipment_name'
   ).all(co.id);
-  return { ...co, job: job || null, items };
+  return { ...co, kind: co.item_id ? 'item' : 'box', job: job || null, items };
 }
+
+const outText = (co) =>
+  `${co.item_id ? '' : `in box ${co.kit_name} `}with ${co.member_name} (${co.job_ref})`;
 
 // Turn what was typed into a job. An explicit job_id (picked from the list)
 // must be an open job; otherwise the text is matched to an open job's code
@@ -83,7 +106,7 @@ function resolveJob(db, { job_id, job_text }) {
 
 // ── Lookups ──
 
-// Jobs a box can be checked out to: active, not archived, not cancelled.
+// Jobs gear can be checked out to: active, not archived, not cancelled.
 router.get('/jobs', (req, res) => {
   res.json(req.db.prepare(`${OPEN_JOBS} ORDER BY code`).all());
 });
@@ -92,48 +115,101 @@ router.get('/jobs', (req, res) => {
 router.get('/kits', (req, res) => {
   const db = req.db;
   const kits = db.prepare('SELECT id, name, notes FROM equipment_kits ORDER BY name').all();
-  res.json(kits.map((k) => ({ ...k, items: kitItems(db, k.id), open: withJob(db, openCheckout(db, k.id)) })));
+  res.json(kits.map((k) => ({ ...k, items: kitItems(db, k.id), open: withJob(db, openKitCheckout(db, k.id)) })));
 });
 
-// One box: what the scan page shows.
+// One box: what its scan page shows.
 router.get('/kits/:kitId', (req, res) => {
   const db = req.db;
   const kit = db.prepare('SELECT id, name, notes FROM equipment_kits WHERE id = ?').get(req.params.kitId);
   if (!kit) return res.status(404).json({ error: 'This box is not in the register (it may have been deleted)' });
+  const items = kitItems(db, kit.id).map((i) => {
+    const o = openForItem(db, i.id);
+    return o && o.kit_id !== kit.id ? { ...i, out_elsewhere: outText(o) } : i;
+  });
   const history = db.prepare(`
     SELECT * FROM kit_checkouts WHERE kit_id = ? ORDER BY out_at DESC LIMIT 10
   `).all(kit.id);
-  res.json({
-    kit,
-    items: kitItems(db, kit.id),
-    open: withJob(db, openCheckout(db, kit.id)),
-    history,
-  });
+  res.json({ kit, items, open: withJob(db, openKitCheckout(db, kit.id)), history });
+});
+
+// One item: its register details plus check-out state. What its label opens.
+router.get('/items/:itemId', (req, res) => {
+  const db = req.db;
+  const item = db.prepare(`
+    SELECT id, name, equipment_category, serial_number, description, contents, dimensions, weight,
+           serviceable, active, dangerous_goods, un_codes, info_url, sds_url
+    FROM team_members WHERE id = ? AND is_equipment = 1
+  `).get(req.params.itemId);
+  if (!item) return res.status(404).json({ error: 'This item is not in the equipment register' });
+  const boxes = db.prepare(`
+    SELECT k.id, k.name FROM equipment_kit_items eki JOIN equipment_kits k ON k.id = eki.kit_id
+    WHERE eki.equipment_id = ? ORDER BY k.name
+  `).all(item.id);
+  const inspection = db.prepare(`
+    SELECT id, number, inspected_at, inspected_by_name, defect_count, marked_unserviceable
+    FROM equipment_inspections WHERE equipment_id = ? ORDER BY inspected_at DESC LIMIT 1
+  `).get(item.id) || null;
+  const history = db.prepare(`
+    SELECT kc.* FROM kit_checkouts kc
+    JOIN kit_checkout_items ki ON ki.checkout_id = kc.id
+    WHERE ki.equipment_id = ? ORDER BY kc.out_at DESC LIMIT 10
+  `).all(item.id);
+  res.json({ item, boxes, inspection, open: withJob(db, openForItem(db, item.id)), history });
 });
 
 // ── Check out ──
-// Body: { kit_id, member_id, job_id?, job_text?, notes? }
+// Body: { kit_id | item_id, member_id, job_id?, job_text?, notes? }
 router.post('/', noViewers, (req, res) => {
   const db = req.db;
   const b = req.body || {};
-  const kit = db.prepare('SELECT id, name FROM equipment_kits WHERE id = ?').get(b.kit_id);
-  if (!kit) return res.status(404).json({ error: 'Box not found' });
+  if (!!b.kit_id === !!b.item_id) return res.status(400).json({ error: 'Give either kit_id or item_id' });
+
+  let label;      // what the record is called: the box or the item
+  let items;      // what goes out
+  const leftOut = [];
+  if (b.kit_id) {
+    const kit = db.prepare('SELECT id, name FROM equipment_kits WHERE id = ?').get(b.kit_id);
+    if (!kit) return res.status(404).json({ error: 'Box not found' });
+    if (openKitCheckout(db, kit.id)) {
+      return res.status(409).json({ error: 'This box is already checked out — return it first' });
+    }
+    label = { kit_id: kit.id, item_id: '', name: kit.name };
+    // An item already out on its own (or in another box) is not in this
+    // box right now: leave it off rather than booking it twice.
+    items = [];
+    for (const i of kitItems(db, kit.id)) {
+      const o = openForItem(db, i.id);
+      if (o) leftOut.push({ id: i.id, name: i.name, out: outText(o) });
+      else items.push(i);
+    }
+  } else {
+    const item = db.prepare(`
+      SELECT id, name, serviceable FROM team_members WHERE id = ? AND is_equipment = 1
+    `).get(b.item_id);
+    if (!item) return res.status(404).json({ error: 'Item not found' });
+    const o = openForItem(db, item.id);
+    if (o) {
+      return res.status(409).json({
+        error: o.item_id
+          ? 'This item is already checked out — return it first'
+          : `This item is out in box ${o.kit_name} with ${o.member_name} — return the box first`,
+      });
+    }
+    label = { kit_id: '', item_id: item.id, name: item.name };
+    items = [item];
+  }
 
   const memberId = b.member_id || req.user.memberId;
   const member = db.prepare(
     'SELECT id, name FROM team_members WHERE id = ? AND is_equipment = 0 AND active = 1'
   ).get(memberId);
-  if (!member) return res.status(400).json({ error: 'Choose who is taking the box' });
+  if (!member) return res.status(400).json({ error: 'Choose who is taking it' });
 
   const resolved = resolveJob(db, b);
   if (resolved.error) return res.status(400).json({ error: resolved.error });
   const { job, ref } = resolved;
 
-  if (openCheckout(db, kit.id)) {
-    return res.status(409).json({ error: 'This box is already checked out — return it first' });
-  }
-
-  const items = kitItems(db, kit.id);
   const id = uuidv4();
   const today = aestToday();
   const conflicts = [];
@@ -141,16 +217,16 @@ router.post('/', noViewers, (req, res) => {
 
   const tx = db.transaction(() => {
     db.prepare(`
-      INSERT INTO kit_checkouts (id, kit_id, kit_name, job_id, job_ref, member_id, member_name, notes, out_by_id, out_by_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, kit.id, kit.name, job?.id || '', ref, member.id, member.name,
+      INSERT INTO kit_checkouts (id, kit_id, item_id, kit_name, job_id, job_ref, member_id, member_name, notes, out_by_id, out_by_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, label.kit_id, label.item_id, label.name, job?.id || '', ref, member.id, member.name,
       String(b.notes || '').trim(), req.user.memberId, req.user.name || '');
 
     // Book from today to the end of the job's window (or just today when the
     // job has no dates yet, or has already finished).
     const win = job ? kitWindow(db, job.id) : null;
     const to = win?.to_date && win.to_date > today ? win.to_date : today;
-    if (job) booked = { from: today, to };
+    if (job && items.length) booked = { from: today, to };
 
     const insItem = db.prepare(`
       INSERT INTO kit_checkout_items (checkout_id, equipment_id, equipment_name, created_assignment)
@@ -164,7 +240,8 @@ router.post('/', noViewers, (req, res) => {
           db.prepare(`
             INSERT INTO job_equipment (id, job_id, equipment_id, assigned_to, notes, pad_before, pad_after)
             VALUES (?, ?, ?, ?, ?, 0, 0)
-          `).run(uuidv4(), job.id, item.id, member.id, `checked out in box: ${kit.name}`);
+          `).run(uuidv4(), job.id, item.id, member.id,
+            label.kit_id ? `checked out in box: ${label.name}` : 'checked out by QR scan');
           created = 1;
         }
         for (const d of dateRange(today, to)) ensureBookingDay(db, job.id, item.id, d);
@@ -183,6 +260,7 @@ router.post('/', noViewers, (req, res) => {
     matched_job: !!job,
     booked,
     conflicts,
+    left_out: leftOut,
     unserviceable: items.filter((i) => i.serviceable !== 1).map((i) => i.name),
   });
 });
@@ -193,7 +271,7 @@ router.post('/:id/return', noViewers, (req, res) => {
   const db = req.db;
   const co = db.prepare('SELECT * FROM kit_checkouts WHERE id = ?').get(req.params.id);
   if (!co) return res.status(404).json({ error: 'Check-out not found' });
-  if (co.returned_at) return res.status(409).json({ error: 'This box has already been returned' });
+  if (co.returned_at) return res.status(409).json({ error: 'Already returned' });
 
   const today = aestToday();
   let released = 0;
@@ -222,7 +300,7 @@ router.post('/:id/return', noViewers, (req, res) => {
   });
 });
 
-// ── Labels ──
+// ── Printed box labels (PDF) ──
 
 async function sendLabels(req, res, kitIds) {
   const db = req.db;
@@ -238,16 +316,75 @@ async function sendLabels(req, res, kitIds) {
   res.send(pdf);
 }
 
+const listParam = (q) => (q ? (Array.isArray(q) ? q : [q]) : []);
+
 // All boxes, or ?kit=<id>&kit=<id> for a chosen few.
 router.get('/labels.pdf', requireAdmin, (req, res, next) => {
-  const q = req.query.kit;
-  const ids = q ? (Array.isArray(q) ? q : [q]) : null;
-  sendLabels(req, res, ids).catch(next);
+  const ids = listParam(req.query.kit);
+  sendLabels(req, res, ids.length ? ids : null).catch(next);
 });
 
 // The address a box's QR code opens — shown beside the label for testing.
 router.get('/kits/:kitId/scan-url', requireAdmin, (req, res) => {
   res.json({ url: scanUrl(baseUrl(req), req.params.kitId) });
 });
+
+// ── Engraved labels (SVG) ──
+// ?item=<id>… and/or ?kit=<id>…, plus &invert=1 for plastic whose engraved
+// layer comes out light (see services/engraveLabels.js).
+
+function engraveLabels(req, { kits, items }) {
+  const db = req.db;
+  const base = baseUrl(req);
+  const out = [];
+  for (const id of kits) {
+    const k = db.prepare('SELECT id, name FROM equipment_kits WHERE id = ?').get(id);
+    if (!k) continue;
+    const n = kitItems(db, k.id).length;
+    out.push({ url: scanUrl(base, k.id), title: k.name, lines: [`Box · ${n} item${n === 1 ? '' : 's'}`], fileBase: `box ${k.name}` });
+  }
+  for (const id of items) {
+    const e = db.prepare(
+      'SELECT id, name, serial_number, equipment_category FROM team_members WHERE id = ? AND is_equipment = 1'
+    ).get(id);
+    if (!e) continue;
+    out.push({
+      url: itemUrl(base, e.id),
+      title: e.name,
+      lines: [e.serial_number ? `S/N ${e.serial_number}` : '', e.equipment_category],
+      fileBase: [e.name, e.serial_number].filter(Boolean).join(' '),
+    });
+  }
+  return out;
+}
+
+const truthy = (v) => v === '1' || v === 'true';
+
+// One label, for previewing on screen.
+const fromQuery = (req) => ({ kits: listParam(req.query.kit), items: listParam(req.query.item) });
+const fromBody = (req) => ({
+  kits: (Array.isArray(req.body?.kits) ? req.body.kits : []).filter((x) => typeof x === 'string'),
+  items: (Array.isArray(req.body?.items) ? req.body.items : []).filter((x) => typeof x === 'string'),
+});
+
+router.get('/engrave.svg', requireAdmin, (req, res) => {
+  const [label] = engraveLabels(req, fromQuery(req));
+  if (!label) return res.status(404).json({ error: 'Nothing to label' });
+  res.setHeader('Content-Type', 'image/svg+xml');
+  res.send(labelSvg(label, { invert: truthy(req.query.invert) }));
+});
+
+// A zip of one SVG per label. GET with ?item=&kit= for a link; POST
+// { items, kits, invert } when a long selection would overflow the URL.
+function sendZip(req, res, sel, invert) {
+  const labels = engraveLabels(req, sel);
+  if (!labels.length) return res.status(404).json({ error: 'Nothing to label' });
+  const zip = labelsZip(labels, { invert });
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="engraving-labels-${aestToday()}.zip"`);
+  res.send(zip);
+}
+router.get('/engrave.zip', requireAdmin, (req, res) => sendZip(req, res, fromQuery(req), truthy(req.query.invert)));
+router.post('/engrave.zip', requireAdmin, (req, res) => sendZip(req, res, fromBody(req), req.body?.invert === true));
 
 export default router;
