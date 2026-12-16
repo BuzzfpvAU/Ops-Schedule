@@ -2191,3 +2191,128 @@ body.is-dragging-bar, body.is-dragging-bar * { cursor: grabbing !important; user
 @media (pointer: coarse) {
   .drawer input, .drawer select, .drawer textarea { font-size: 16px; }
 }
+
+/* ── Box scan page (?scan=<kitId>) ─────────────────────────────────────── */
+
+.scan-wrap {
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 14px 28px;
+}
+.scan-card {
+  width: 100%;
+  max-width: 440px;
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 20px 18px;
+}
+.scan-dim { color: var(--text-dim); }
+.scan-flag { color: var(--warn); font-size: 12px; }
+.scan-head { position: relative; margin-bottom: 18px; }
+.scan-eyebrow { font-size: 11px; color: var(--text-mute); text-transform: uppercase; letter-spacing: 0.06em; }
+.scan-head h1 { font-size: 22px; margin: 2px 90px 8px 0; letter-spacing: -0.01em; line-height: 1.2; }
+.scan-pill {
+  position: absolute; top: 2px; right: 0;
+  font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+}
+.scan-pill.is-in { background: rgba(34, 197, 94, 0.14); color: var(--ok); }
+.scan-pill.is-out { background: rgba(234, 179, 8, 0.14); color: var(--warn); }
+.scan-items summary, .scan-history summary { cursor: pointer; color: var(--text-dim); font-size: 13px; padding: 4px 0; }
+.scan-items ul, .scan-history ul { margin: 6px 0 0; padding-left: 18px; font-size: 14px; line-height: 1.6; }
+.scan-history { margin-top: 20px; border-top: 1px solid var(--line-soft); padding-top: 12px; }
+.scan-history ul { list-style: none; padding: 0; }
+.scan-history li { padding: 6px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+.scan-history li:last-child { border-bottom: none; }
+
+.scan-form label { display: block; font-size: 13px; color: var(--text-dim); margin: 14px 0 6px; }
+.scan-form input, .scan-form select {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: var(--radius);
+  padding: 12px;
+  font-size: 16px; /* 16px stops iOS zooming into the field */
+  outline: none;
+}
+.scan-form input:focus, .scan-form select:focus { border-color: var(--accent); }
+.scan-combo { position: relative; }
+.scan-list {
+  position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 4px);
+  list-style: none; margin: 0; padding: 4px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  max-height: 280px; overflow-y: auto;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+}
+.scan-list button {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  width: 100%; text-align: left; padding: 10px; border: none; border-radius: 5px;
+  background: none; color: var(--text); font: inherit; cursor: pointer;
+}
+.scan-list button:hover, .scan-list [aria-selected='true'] button { background: var(--line-soft); }
+.scan-list button span { font-size: 12.5px; color: var(--text-dim); }
+.scan-hint { font-size: 12.5px; margin-top: 6px; line-height: 1.4; }
+.scan-hint.is-ok { color: var(--ok); }
+.scan-hint.is-warn { color: var(--warn); }
+.scan-go { width: 100%; padding: 14px; font-size: 16px; font-weight: 600; margin-top: 18px; }
+.scan-form .banner { margin: 12px 0 0; }
+.scan-out {
+  display: grid; gap: 6px; font-size: 15px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 12px 14px;
+}
+.scan-done { text-align: center; padding: 6px 0; }
+.scan-done h2 { font-size: 19px; margin: 8px 0 4px; }
+.scan-done p { margin: 0 0 8px; font-size: 14px; }
+.scan-done .banner { text-align: left; margin-top: 10px; }
+.scan-done .banner ul { margin: 4px 0 0; padding-left: 18px; }
+.scan-tick {
+  width: 52px; height: 52px; margin: 0 auto; border-radius: 50%;
+  display: grid; place-items: center; font-size: 26px;
+  background: rgba(34, 197, 94, 0.15); color: var(--ok);
+}
+.scan-footer { margin-top: 16px; font-size: 13px; color: var(--text-dim); }
+
+/* ── Settings: equipment boxes ─────────────────────────────────────────── */
+
+.box-labels { margin-bottom: 34px; padding-bottom: 24px; border-bottom: 1px solid var(--line-soft); }
+.box-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.box-toolbar a.btn, .box-row-actions a.btn { text-decoration: none; }
+.box-list { display: grid; gap: 6px; }
+.box-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 10px 12px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.box-row-main { flex: 1; min-width: 200px; display: grid; gap: 4px; }
+.box-row-actions { display: flex; gap: 6px; }
+.box-row .box-editor { flex-basis: 100%; }
+.box-editor {
+  background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 12px; margin: 4px 0 14px;
+}
+.box-editor-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.box-editor-row label { flex: 1; min-width: 180px; display: grid; gap: 5px; font-size: 11.5px; color: var(--text-dim); }
+.box-editor input[type='text'], .box-editor input[type='search'] {
+  background: var(--bg); border: 1px solid var(--line); color: var(--text);
+  border-radius: var(--radius); padding: 7px 9px; outline: none;
+}
+.box-editor input:focus { border-color: var(--accent); }
+.box-editor-items { margin-top: 12px; }
+.box-editor-items-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12.5px; }
+.box-editor-items-head input { margin-left: auto; width: 220px; }
+.box-editor-list {
+  max-height: 260px; overflow-y: auto; border: 1px solid var(--line-soft); border-radius: var(--radius);
+  background: var(--bg);
+}
+.box-editor-list label {
+  display: flex; align-items: center; gap: 8px; padding: 6px 9px; font-size: 12.5px; cursor: pointer;
+  border-bottom: 1px solid var(--line-soft);
+}
+.box-editor-list label:last-child { border-bottom: none; }
+.box-editor-list label.is-on { background: rgba(76, 141, 255, 0.08); }
+.box-editor-list .rl-sub { margin-left: auto; }
+.box-editor-actions { display: flex; gap: 8px; margin-top: 12px; }

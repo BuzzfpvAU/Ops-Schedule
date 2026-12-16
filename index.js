@@ -20,6 +20,7 @@ import geocodeRoutes from './server/src/routes/geocode.js';
 import certRoutes from './server/src/routes/certs.js';
 import inspectionRoutes from './server/src/routes/inspections.js';
 import vocRoutes from './server/src/routes/vocs.js';
+import checkoutRoutes from './server/src/routes/checkouts.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -77,6 +78,7 @@ app.use('/api/schedule', requireAuth, scheduleRoutes);
 app.use('/api/certs', requireAuth, certRoutes);
 app.use('/api/inspections', requireAuth, inspectionRoutes);
 app.use('/api/vocs', requireAuth, vocRoutes);
+app.use('/api/checkouts', requireAuth, checkoutRoutes);
 app.use('/api/export', requireAuth, exportRoutes);
 app.use('/api/notifications', requireAuth, notificationRoutes);
 app.use('/api/seed', requireAuth, requireAdmin, seedRoutes);

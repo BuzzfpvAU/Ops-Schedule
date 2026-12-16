@@ -5,6 +5,9 @@ import { computeReadiness, TRANSITION_GATES } from '../services/readiness.js';
 import { notifyAdmins, notifyCrew } from '../services/notify.js';
 import { findConflicts } from '../services/conflicts.js';
 import { refreshSitePosition } from '../services/geocodeSite.js';
+import {
+  aestToday, addDays, dateRange, jobRange, kitWindow, bookingRange, ensureBookingDay,
+} from '../services/bookings.js';
 
 const router = Router();
 
@@ -879,62 +882,12 @@ router.delete('/rentals/:id', requireAdmin, (req, res) => {
 // date in the job's current roster range (MIN/MAX over all its entries).
 // The per-row +/− controls grow/shrink that range one day at a time.
 
-function aestToday() {
-  return new Date(Date.now() + 10 * 3600 * 1000).toISOString().slice(0, 10);
-}
-
-function addDays(dateStr, n) {
-  const d = new Date(dateStr + 'T00:00:00Z');
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-}
-
-function dateRange(from, to) {
-  const out = [];
-  for (let d = from; d <= to; d = addDays(d, 1)) out.push(d);
-  return out;
-}
-
-function jobRange(db, jobId) {
-  return db.prepare(`
-    SELECT MIN(date) AS from_date, MAX(date) AS to_date
-    FROM schedule_entries WHERE job_id = ?
-  `).get(jobId);
-}
-
-// The window kit is booked around: the planned dates when set, else the
-// crew's rostered span. Deliberately not jobRange, which includes kit days
-// — adding a second item would then inherit the first item's pads and the
-// buffers would compound with every item added.
-function kitWindow(db, jobId) {
-  const job = db.prepare('SELECT planned_start, planned_end FROM jobs WHERE id = ?').get(jobId);
-  if (job?.planned_start && job?.planned_end && job.planned_end >= job.planned_start) {
-    return { from_date: job.planned_start, to_date: job.planned_end };
-  }
-  const crew = db.prepare(`
-    SELECT MIN(e.date) AS from_date, MAX(e.date) AS to_date
-    FROM schedule_entries e JOIN team_members tm ON tm.id = e.team_member_id
-    WHERE e.job_id = ? AND tm.is_equipment = 0
-  `).get(jobId);
-  if (crew?.from_date) return crew;
-  const any = jobRange(db, jobId);
-  return any?.from_date ? any : null;
-}
-
 const MAX_PAD = 30;
 // Transit buffer when none is asked for. Zero: most kit travels with the
 // crew, so a buffer is something you add for freight, not a given.
 const DEFAULT_PAD = 0;
 const parsePad = (v, fallback) =>
   Number.isInteger(v) ? Math.min(MAX_PAD, Math.max(0, v)) : fallback;
-
-function bookingRange(db, jobId, equipmentId) {
-  return db.prepare(`
-    SELECT MIN(date) AS from_date, MAX(date) AS to_date,
-           COUNT(DISTINCT date) AS days
-    FROM schedule_entries WHERE job_id = ? AND team_member_id = ?
-  `).get(jobId, equipmentId);
-}
 
 // One entry for this member on this job and day, with the given status.
 function ensureDay(db, jobId, memberId, date, status) {
@@ -945,18 +898,6 @@ function ensureDay(db, jobId, memberId, date, status) {
   db.prepare(`
     INSERT INTO schedule_entries (id, team_member_id, job_id, date, status) VALUES (?, ?, ?, ?, ?)
   `).run(uuidv4(), memberId, jobId, date, status || 'tentative');
-  return true;
-}
-
-function ensureBookingDay(db, jobId, equipmentId, date) {
-  const exists = db.prepare(
-    'SELECT id FROM schedule_entries WHERE job_id = ? AND team_member_id = ? AND date = ? LIMIT 1'
-  ).get(jobId, equipmentId, date);
-  if (exists) return false;
-  db.prepare(`
-    INSERT INTO schedule_entries (id, team_member_id, job_id, date, status)
-    VALUES (?, ?, ?, ?, 'tentative')
-  `).run(uuidv4(), equipmentId, jobId, date);
   return true;
 }
 

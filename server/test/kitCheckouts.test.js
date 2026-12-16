@@ -1,0 +1,162 @@
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import { initDb } from '../src/db.js';
+import checkoutRoutes from '../src/routes/checkouts.js';
+import { aestToday, addDays } from '../src/services/bookings.js';
+
+// Box check-out by QR scan: who has it, for which job, and the timeline
+// booking that follows from it.
+
+let db, server, baseUrl, dbPath;
+let currentUser;
+const ADMIN = { memberId: 'm1', name: 'Alex', isAdmin: true, isViewer: false };
+const today = aestToday();
+
+before(async () => {
+  dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ops-test-')), 'test.db');
+  process.env.DATABASE_PATH = dbPath;
+  db = initDb();
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => { req.db = db; req.user = currentUser; next(); });
+  app.use('/api/checkouts', checkoutRoutes);
+  server = app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(() => {
+  server?.close();
+  db?.close();
+  fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  currentUser = ADMIN;
+  db.exec(`DELETE FROM kit_checkout_items; DELETE FROM kit_checkouts; DELETE FROM equipment_kit_items;
+           DELETE FROM equipment_kits; DELETE FROM schedule_entries; DELETE FROM job_equipment; DELETE FROM jobs;`);
+  db.exec("DELETE FROM team_members WHERE id IN ('m1','m2','e1','e2')");
+  db.prepare("INSERT INTO team_members (id, name) VALUES ('m1', 'Alex')").run();
+  db.prepare("INSERT INTO team_members (id, name) VALUES ('m2', 'Sam')").run();
+  db.prepare("INSERT INTO team_members (id, name, is_equipment, serviceable) VALUES ('e1', 'Scout drone', 1, 1)").run();
+  db.prepare("INSERT INTO team_members (id, name, is_equipment, serviceable) VALUES ('e2', 'Batteries', 1, 1)").run();
+  db.prepare("INSERT INTO equipment_kits (id, name) VALUES ('k1', 'Scout case 1')").run();
+  db.prepare("INSERT INTO equipment_kit_items (id, kit_id, equipment_id) VALUES ('ki1', 'k1', 'e1'), ('ki2', 'k1', 'e2')").run();
+  // Live job running from yesterday to three days out.
+  db.prepare(`INSERT INTO jobs (id, code, job_number, name, planned_start, planned_end)
+              VALUES ('j1', 'T1', 'J1234', 'Live job', ?, ?)`).run(addDays(today, -1), addDays(today, 3));
+  db.prepare("INSERT INTO jobs (id, code, name, archived) VALUES ('j2', 'T2', 'Archived job', 1)").run();
+  db.prepare("INSERT INTO jobs (id, code, name, status) VALUES ('j3', 'T3', 'Cancelled job', 'cancelled')").run();
+});
+
+const call = async (method, p, body) => {
+  const r = await fetch(`${baseUrl}/api/checkouts${p}`, {
+    method, headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const type = r.headers.get('content-type') || '';
+  return { status: r.status, type, body: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+};
+const dates = (jobId, memberId) => db.prepare(
+  'SELECT date FROM schedule_entries WHERE job_id = ? AND team_member_id = ? ORDER BY date'
+).all(jobId, memberId).map(r => r.date);
+
+test('the job list holds only active, unarchived, uncancelled jobs', async () => {
+  const r = await call('GET', '/jobs');
+  assert.deepEqual(r.body.map(j => j.code), ['T1']);
+});
+
+test('checking out to a job books every item from today to the end of the job', async () => {
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1' });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.matched_job, true);
+  assert.equal(r.body.checkout.member_name, 'Sam');
+  assert.equal(r.body.checkout.out_by_name, 'Alex');
+  const expected = [0, 1, 2, 3].map(n => addDays(today, n));
+  assert.deepEqual(dates('j1', 'e1'), expected);
+  assert.deepEqual(dates('j1', 'e2'), expected);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM job_equipment WHERE job_id = 'j1'").get().n, 2);
+});
+
+test('typed job number matches an open job, ignoring case', async () => {
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_text: ' j1234 ' });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.checkout.job_id, 'j1');
+  assert.equal(r.body.checkout.job_ref, 'j1234');
+});
+
+test('typed text that is not an open job is logged but books nothing', async () => {
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_text: 'T2' });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.matched_job, false);
+  assert.equal(r.body.checkout.job_id, '');
+  assert.equal(r.body.checkout.job_ref, 'T2');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM schedule_entries').get().n, 0);
+});
+
+test('picking an archived job by id is refused', async () => {
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j2' });
+  assert.equal(r.status, 400);
+});
+
+test('a box that is out cannot be checked out again until returned', async () => {
+  await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1' });
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm1', job_id: 'j1' });
+  assert.equal(r.status, 409);
+  const scan = await call('GET', '/kits/k1');
+  assert.equal(scan.body.open.member_name, 'Sam');
+  assert.equal(scan.body.open.job.code, 'T1');
+  assert.equal(scan.body.items.length, 2);
+});
+
+test('returning frees the days ahead it booked, but keeps today', async () => {
+  const out = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1' });
+  const r = await call('POST', `/${out.body.checkout.id}/return`, { note: 'all good' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.checkout.return_note, 'all good');
+  assert.ok(r.body.checkout.returned_at);
+  assert.deepEqual(dates('j1', 'e1'), [today]);
+  const scan = await call('GET', '/kits/k1');
+  assert.equal(scan.body.open, null);
+  assert.equal(scan.body.history.length, 1);
+  assert.equal((await call('POST', `/${out.body.checkout.id}/return`, {})).status, 409);
+});
+
+test("returning leaves a planner's own booking alone", async () => {
+  const window = [-1, 0, 1, 2, 3].map(n => addDays(today, n));
+  db.prepare("INSERT INTO job_equipment (id, job_id, equipment_id) VALUES ('a1', 'j1', 'e1')").run();
+  const ins = db.prepare("INSERT INTO schedule_entries (id, team_member_id, job_id, date) VALUES (?, 'e1', 'j1', ?)");
+  window.forEach((d, i) => ins.run(`p${i}`, d));
+  const out = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1' });
+  await call('POST', `/${out.body.checkout.id}/return`, {});
+  assert.deepEqual(dates('j1', 'e1'), window);
+  assert.deepEqual(dates('j1', 'e2'), [today]);
+});
+
+test('a clash with another job is reported, not refused', async () => {
+  db.prepare("INSERT INTO jobs (id, code, name) VALUES ('j4', 'T4', 'Other')").run();
+  db.prepare("INSERT INTO schedule_entries (id, team_member_id, job_id, date) VALUES ('c1', 'e1', 'j4', ?)").run(addDays(today, 2));
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1' });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.conflicts.length, 1);
+  assert.equal(r.body.conflicts[0].code, 'T4');
+});
+
+test('viewer accounts cannot check out', async () => {
+  currentUser = { memberId: 'm1', isAdmin: false, isViewer: true };
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1' });
+  assert.equal(r.status, 403);
+});
+
+test('labels come back as a PDF whose QR opens the scan page', async () => {
+  const r = await call('GET', '/labels.pdf?kit=k1');
+  assert.equal(r.status, 200);
+  assert.match(r.type, /application\/pdf/);
+  assert.equal(r.body.subarray(0, 4).toString(), '%PDF');
+  const u = await call('GET', '/kits/k1/scan-url');
+  assert.match(u.body.url, /\/v2\/\?scan=k1$/);
+});

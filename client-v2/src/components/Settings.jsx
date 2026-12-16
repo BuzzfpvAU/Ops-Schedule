@@ -3,6 +3,7 @@ import { Section } from './ui.jsx';
 import { getTrackingStatus } from '../api.js';
 import TrackerTags from './TrackerTags.jsx';
 import TrackerInvites from './TrackerInvites.jsx';
+import BoxLabels from './BoxLabels.jsx';
 import { portalOnline } from '../lib/tracker.js';
 
 // ── Settings: Find My / AirTag tracking ─────────────────────────────────
@@ -125,6 +126,8 @@ export default function Settings({ onClose, showToast }) {
       </div>
 
       <div className="settings-body">
+        <BoxLabels showToast={showToast} />
+
         <h2 className="settings-title">Equipment tracking — Find My / AirTags</h2>
         <p className="settings-lead">
           A Mac polls Apple&rsquo;s Find My network every 20 minutes and pushes
