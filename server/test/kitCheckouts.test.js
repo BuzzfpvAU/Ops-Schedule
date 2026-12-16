@@ -160,3 +160,71 @@ test('labels come back as a PDF whose QR opens the scan page', async () => {
   const u = await call('GET', '/kits/k1/scan-url');
   assert.match(u.body.url, /\/v2\/\?scan=k1$/);
 });
+
+// ── Single items ──
+
+test('an item can be checked out on its own and shows its details', async () => {
+  const r = await call('POST', '/', { item_id: 'e1', member_id: 'm2', job_id: 'j1' });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.checkout.kind, 'item');
+  assert.equal(r.body.checkout.kit_name, 'Scout drone');
+  assert.deepEqual(dates('j1', 'e1'), [0, 1, 2, 3].map(n => addDays(today, n)));
+  assert.deepEqual(dates('j1', 'e2'), []);
+  const scan = await call('GET', '/items/e1');
+  assert.equal(scan.body.item.name, 'Scout drone');
+  assert.equal(scan.body.open.member_name, 'Sam');
+  assert.deepEqual(scan.body.boxes.map(b => b.name), ['Scout case 1']);
+});
+
+test('an item out in a box cannot be checked out on its own', async () => {
+  await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1' });
+  const r = await call('POST', '/', { item_id: 'e1', member_id: 'm1', job_id: 'j1' });
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /in box Scout case 1 with Sam/);
+  assert.equal((await call('GET', '/items/e1')).body.open.kind, 'box');
+});
+
+test('a box goes out without an item that is already out on its own', async () => {
+  await call('POST', '/', { item_id: 'e1', member_id: 'm1', job_text: 'somewhere else' });
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1' });
+  assert.equal(r.status, 201);
+  assert.deepEqual(r.body.left_out.map(i => i.id), ['e1']);
+  assert.deepEqual(r.body.checkout.items.map(i => i.equipment_id), ['e2']);
+  assert.deepEqual(dates('j1', 'e1'), []);
+});
+
+test('returning an item frees it for the box again', async () => {
+  const out = await call('POST', '/', { item_id: 'e1', member_id: 'm2', job_id: 'j1' });
+  await call('POST', `/${out.body.checkout.id}/return`, {});
+  assert.equal((await call('GET', '/items/e1')).body.open, null);
+  const r = await call('POST', '/', { kit_id: 'k1', member_id: 'm2', job_id: 'j1' });
+  assert.deepEqual(r.body.left_out, []);
+});
+
+test('giving both a box and an item is refused', async () => {
+  assert.equal((await call('POST', '/', { kit_id: 'k1', item_id: 'e1', member_id: 'm2', job_id: 'j1' })).status, 400);
+});
+
+// ── Engraving SVGs ──
+
+test('an engraving label is an SVG in millimetres with no live text', async () => {
+  db.prepare("UPDATE team_members SET serial_number = 'SC-0042' WHERE id = 'e1'").run();
+  const r = await call('GET', '/engrave.svg?item=e1');
+  assert.equal(r.status, 200);
+  const svg = r.body.toString();
+  assert.match(svg, /width="50mm" height="25mm" viewBox="0 0 50 25"/);
+  assert.match(svg, /\/v2\/\?item=e1</);
+  assert.doesNotMatch(svg, /<text/);
+  assert.match(svg, /id="cut"[^>]*stroke="#ff0000"/);
+  const inv = (await call('GET', '/engrave.svg?item=e1&invert=1')).body.toString();
+  assert.match(inv, /fill-rule="evenodd"/);
+});
+
+test('the engraving zip holds one SVG per label, named after it', async () => {
+  const { unzipSync } = await import('fflate');
+  db.prepare("UPDATE team_members SET serial_number = 'SC-0042' WHERE id = 'e1'").run();
+  const r = await call('POST', '/engrave.zip', { items: ['e1', 'e2', 'nope'], kits: ['k1'] });
+  assert.equal(r.status, 200);
+  const names = Object.keys(unzipSync(new Uint8Array(r.body))).sort();
+  assert.deepEqual(names, ['Batteries.svg', 'README.txt', 'Scout-drone-SC-0042.svg', 'box-Scout-case-1.svg']);
+});

@@ -2,31 +2,41 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth.jsx';
 import Login from './Login.jsx';
 import {
-  getScanKit, getCheckoutJobs, getTeamMembers, checkOutKit, returnKit,
+  getScanKit, getScanItem, getCheckoutJobs, getTeamMembers, checkOutKit, returnKit, inspectionPdfUrl,
 } from '../api.js';
 import { searchJobs, exactJob, jobRef, fmtWhen } from '../lib/checkout.js';
 import { fmtShort } from '../lib/dates.js';
 
-// ── Box scan page ────────────────────────────────────────────────────────
+// ── Scan page ────────────────────────────────────────────────────────────
 //
-// What a box's QR label opens (/v2/?scan=<kitId>). Phone first, no app
-// shell. A box that is in asks who is taking it and for which job; a box
+// What a QR label opens, phone first and without the app shell:
+//   /v2/?scan=<kitId>  — a box
+//   /v2/?item=<id>     — a single item: its register details, then the same
+//                        check-out / return as a box.
+// Something that is in asks who is taking it and for which job; something
 // that is out says who has it and offers Return. Signing in, if needed,
-// happens right here and lands back on the same box.
+// happens right here and lands back on the same label.
 
-export default function ScanPage({ kitId }) {
+export default function ScanPage({ kitId, itemId }) {
   const { user, loading } = useAuth();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [done, setDone] = useState(null); // result of the last action
 
-  const load = () => getScanKit(kitId).then((d) => { setData(d); setError(''); }).catch((e) => setError(e.message));
+  const isItem = !!itemId;
+  const load = () => (isItem ? getScanItem(itemId) : getScanKit(kitId))
+    .then((d) => { setData(d); setError(''); })
+    .catch((e) => setError(e.message));
 
-  useEffect(() => { if (user) load(); }, [user, kitId]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (data?.kit) document.title = `${data.kit.name} — check out`; }, [data]);
+  useEffect(() => { if (user) load(); }, [user, kitId, itemId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const title = data?.kit?.name || data?.item?.name;
+  useEffect(() => { if (title) document.title = `${title} — check out`; }, [title]);
 
   if (loading) return <div className="scan-wrap"><div className="scan-card scan-dim">Loading…</div></div>;
   if (!user) return <Login />;
+
+  // An item inside a box that is out goes back with the box.
+  const outInBox = isItem && data?.open?.kind === 'box';
 
   return (
     <div className="scan-wrap">
@@ -35,17 +45,20 @@ export default function ScanPage({ kitId }) {
         {!data && !error && <div className="scan-dim">Loading…</div>}
         {data && (
           <>
-            <BoxHeader data={data} />
+            {isItem ? <ItemHeader data={data} /> : <BoxHeader data={data} />}
             {done ? (
               <Done result={done} onNext={() => { setDone(null); load(); }} />
+            ) : outInBox ? (
+              <InBox open={data.open} />
             ) : data.open ? (
-              <ReturnForm open={data.open} canAct={!user.isViewer}
+              <ReturnForm open={data.open} noun={isItem ? 'item' : 'box'} canAct={!user.isViewer}
                 onDone={(r) => { setDone({ kind: 'return', ...r }); load(); }} />
             ) : (
-              <CheckoutForm kit={data.kit} user={user} canAct={!user.isViewer}
+              <CheckoutForm target={isItem ? { item_id: data.item.id } : { kit_id: data.kit.id }}
+                noun={isItem ? 'item' : 'box'} user={user} canAct={!user.isViewer}
                 onDone={(r) => { setDone({ kind: 'out', ...r }); load(); }} />
             )}
-            <History rows={data.history} />
+            <History rows={data.history} showBox={isItem} />
           </>
         )}
       </div>
@@ -54,13 +67,17 @@ export default function ScanPage({ kitId }) {
   );
 }
 
+function StatusPill({ open }) {
+  return <span className={`scan-pill ${open ? 'is-out' : 'is-in'}`}>{open ? 'Checked out' : 'In'}</span>;
+}
+
 function BoxHeader({ data }) {
   const { kit, items, open } = data;
   return (
     <header className="scan-head">
       <div className="scan-eyebrow">Equipment box</div>
       <h1>{kit.name}</h1>
-      <span className={`scan-pill ${open ? 'is-out' : 'is-in'}`}>{open ? 'Checked out' : 'In'}</span>
+      <StatusPill open={open} />
       <details className="scan-items">
         <summary>{items.length} item{items.length === 1 ? '' : 's'} in this box</summary>
         <ul>
@@ -69,6 +86,7 @@ function BoxHeader({ data }) {
               {i.name}
               {i.serial_number && <span className="scan-dim"> · {i.serial_number}</span>}
               {i.serviceable !== 1 && <span className="scan-flag"> unserviceable</span>}
+              {i.out_elsewhere && <span className="scan-flag"> out {i.out_elsewhere}</span>}
             </li>
           ))}
           {!items.length && <li className="scan-dim">Nothing listed — ask an admin to add the contents.</li>}
@@ -78,7 +96,74 @@ function BoxHeader({ data }) {
   );
 }
 
-function CheckoutForm({ kit, user, canAct, onDone }) {
+function ItemHeader({ data }) {
+  const { item, boxes, inspection, open } = data;
+  const rows = [
+    ['Serial', item.serial_number],
+    ['Category', item.equipment_category],
+    ['In box', boxes.map((b) => b.name).join(', ')],
+    ['Size', item.dimensions],
+    ['Weight', item.weight],
+    ['Contents', item.contents],
+    ['Dangerous goods', item.dangerous_goods ? (item.un_codes || 'Yes') : ''],
+  ].filter(([, v]) => v);
+  return (
+    <header className="scan-head">
+      <div className="scan-eyebrow">Equipment</div>
+      <h1>{item.name}</h1>
+      <StatusPill open={open} />
+      {item.serviceable !== 1 && <div className="banner banner-danger">Marked unserviceable — check before taking it.</div>}
+      {item.active === 0 && <div className="banner banner-warn">This item is marked inactive in the register.</div>}
+      {item.description && <p className="scan-desc">{item.description}</p>}
+      {rows.length > 0 && (
+        <dl className="scan-kv">
+          {rows.map(([k, v]) => <React.Fragment key={k}><dt>{k}</dt><dd>{v}</dd></React.Fragment>)}
+        </dl>
+      )}
+      <div className="scan-inspect">
+        {inspection ? (
+          <>
+            <span className="scan-dim">Last inspection</span>{' '}
+            <a href={inspectionPdfUrl(inspection.id)} target="_blank" rel="noreferrer">
+              #{inspection.number}, {fmtShort(String(inspection.inspected_at).slice(0, 10))}
+            </a>
+            {inspection.inspected_by_name && <span className="scan-dim"> · {inspection.inspected_by_name}</span>}
+            {inspection.defect_count > 0 && (
+              <span className="scan-flag"> · {inspection.defect_count} defect{inspection.defect_count === 1 ? '' : 's'}</span>
+            )}
+          </>
+        ) : (
+          <span className="scan-dim">No inspections recorded</span>
+        )}
+      </div>
+      {(item.info_url || item.sds_url) && (
+        <div className="scan-links">
+          {item.info_url && <a className="btn" href={item.info_url} target="_blank" rel="noreferrer">Manual / info</a>}
+          {item.sds_url && <a className="btn" href={item.sds_url} target="_blank" rel="noreferrer">SDS</a>}
+        </div>
+      )}
+    </header>
+  );
+}
+
+function InBox({ open }) {
+  return (
+    <div className="scan-form">
+      <div className="scan-out">
+        <div><span className="scan-dim">Out in box</span> <strong>{open.kit_name}</strong></div>
+        <div><span className="scan-dim">With</span> <strong>{open.member_name}</strong></div>
+        <div>
+          <span className="scan-dim">Job</span> <strong>{open.job_ref}</strong>
+          {open.job && <span className="scan-dim"> · {open.job.name}</span>}
+        </div>
+        <div><span className="scan-dim">Since</span> {fmtWhen(open.out_at)}</div>
+      </div>
+      <p className="scan-dim scan-note">It comes back when the box is returned — scan the box&rsquo;s label to return it.</p>
+    </div>
+  );
+}
+
+function CheckoutForm({ target, noun, user, canAct, onDone }) {
   const [members, setMembers] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [memberId, setMemberId] = useState(user.memberId);
@@ -107,7 +192,7 @@ function CheckoutForm({ kit, user, canAct, onDone }) {
     setError('');
     try {
       const r = await checkOutKit({
-        kit_id: kit.id, member_id: memberId, notes,
+        ...target, member_id: memberId, notes,
         ...(job ? { job_id: job.id } : { job_text: jobText }),
       });
       onDone(r);
@@ -118,7 +203,7 @@ function CheckoutForm({ kit, user, canAct, onDone }) {
     }
   };
 
-  if (!canAct) return <div className="banner banner-warn">Viewer accounts can see boxes but not check them out.</div>;
+  if (!canAct) return <div className="banner banner-warn">Viewer accounts can look but not check gear out.</div>;
 
   return (
     <form className="scan-form" onSubmit={submit}>
@@ -172,17 +257,17 @@ function CheckoutForm({ kit, user, canAct, onDone }) {
 
       <label htmlFor="scan-notes">Notes <span className="scan-dim">(optional)</span></label>
       <input id="scan-notes" type="text" value={notes} onChange={(e) => setNotes(e.target.value)}
-             placeholder="e.g. taking the spare batteries too" />
+             placeholder={noun === 'box' ? 'e.g. taking the spare batteries too' : 'e.g. going with the Scout kit'} />
 
       {error && <div className="banner banner-danger">{error}</div>}
       <button className="btn btn-primary scan-go" type="submit" disabled={busy}>
-        {busy ? 'Checking out…' : 'Check out box'}
+        {busy ? 'Checking out…' : `Check out ${noun}`}
       </button>
     </form>
   );
 }
 
-function ReturnForm({ open, canAct, onDone }) {
+function ReturnForm({ open, noun, canAct, onDone }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -218,11 +303,11 @@ function ReturnForm({ open, canAct, onDone }) {
                  placeholder="e.g. one prop chipped" />
           {error && <div className="banner banner-danger">{error}</div>}
           <button className="btn btn-primary scan-go" type="submit" disabled={busy}>
-            {busy ? 'Returning…' : 'Return box'}
+            {busy ? 'Returning…' : `Return ${noun}`}
           </button>
         </>
       ) : (
-        <div className="banner banner-warn">Viewer accounts can see boxes but not return them.</div>
+        <div className="banner banner-warn">Viewer accounts can look but not return gear.</div>
       )}
     </form>
   );
@@ -245,6 +330,12 @@ function Done({ result, onNext }) {
           )}
           {!result.matched_job && (
             <div className="banner banner-warn">“{co.job_ref}” is not an open job, so nothing was booked on the timeline.</div>
+          )}
+          {result.left_out?.length > 0 && (
+            <div className="banner banner-warn">
+              Left out — already out on its own:
+              <ul>{result.left_out.map((i) => <li key={i.id}>{i.name} — {i.out}</li>)}</ul>
+            </div>
           )}
           {result.unserviceable?.length > 0 && (
             <div className="banner banner-warn">Marked unserviceable: {result.unserviceable.join(', ')}.</div>
@@ -271,7 +362,7 @@ function Done({ result, onNext }) {
   );
 }
 
-function History({ rows }) {
+function History({ rows, showBox }) {
   if (!rows?.length) return null;
   return (
     <details className="scan-history">
@@ -280,6 +371,7 @@ function History({ rows }) {
         {rows.map((r) => (
           <li key={r.id}>
             <strong>{r.member_name}</strong> · {r.job_ref}
+            {showBox && r.kit_id && <span className="scan-dim"> · in {r.kit_name}</span>}
             <div className="scan-dim">
               Out {fmtWhen(r.out_at)}{r.returned_at ? ` · back ${fmtWhen(r.returned_at)}` : ' · still out'}
             </div>
